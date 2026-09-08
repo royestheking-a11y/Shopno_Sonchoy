@@ -128,11 +128,8 @@ export function DepositHistory({ user }: { user: any }) {
 
   return (
     <div className="w-full space-y-6 pb-20">
-      <div className="flex items-center gap-3 mb-6">
-        <button className="text-slate-500 hover:text-slate-800 dark:hover:text-white" onClick={() => window.history.back()}>
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-        </button>
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white flex-1 text-center pr-8">Savings</h1>
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Savings</h1>
       </div>
 
       {/* Premium Header Summary Card */}

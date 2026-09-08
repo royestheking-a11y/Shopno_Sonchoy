@@ -3,7 +3,8 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { 
   LayoutDashboard, Users, Wallet, 
   LogOut, Download, FileText, BarChart3, 
-  Bell, Settings, Menu, X, PlusCircle, History, Landmark, Megaphone, BookOpen
+  Bell, Settings, Menu, X, PlusCircle, History, Landmark, Megaphone, BookOpen,
+  MoreHorizontal, ChevronRight, ClipboardCheck
 } from 'lucide-react';
 import { cn } from './Layout';
 import { useTranslation } from 'react-i18next';
@@ -39,7 +40,7 @@ const MEMBER_SIDEBAR = [
 ];
 
 export function AppLayout({ user }: { user: any }) {
-  const [isSidebarOpen, setSidebarOpen] = useState(window.innerWidth >= 768);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [selectedBroadcast, setSelectedBroadcast] = useState<any | null>(null);
   const [broadcasts, setBroadcasts] = useState<any[]>([]);
@@ -148,28 +149,77 @@ export function AppLayout({ user }: { user: any }) {
 
   const SIDEBAR_ITEMS = user?.role === 'admin' ? ADMIN_SIDEBAR : MEMBER_SIDEBAR;
 
+  const renderBottomNav = () => {
+    if (user?.role === 'admin') {
+      return (
+        <div className="md:hidden fixed bottom-0 left-0 right-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-t border-[#E5E7EB] dark:border-slate-800 z-50 pb-safe">
+          <div className="flex items-center justify-around px-2 py-2">
+            <NavLink to="/" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+              <LayoutDashboard size={20} />
+              <span className="text-[10px] font-medium">Home</span>
+            </NavLink>
+            <NavLink to="/members" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+              <Users size={20} />
+              <span className="text-[10px] font-medium">Members</span>
+            </NavLink>
+            <NavLink to="/deposits" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+              <ClipboardCheck size={20} />
+              <span className="text-[10px] font-medium">Approvals</span>
+            </NavLink>
+            <NavLink to="/wallet" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+              <Wallet size={20} />
+              <span className="text-[10px] font-medium">Wallet</span>
+            </NavLink>
+            <button onClick={() => setMobileMenuOpen(true)} className={cn("flex flex-col items-center gap-1 p-2 w-16 transition-all text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+              <MoreHorizontal size={20} />
+              <span className="text-[10px] font-medium">Menu</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-t border-[#E5E7EB] dark:border-slate-800 z-50 pb-safe shadow-[0_-10px_40px_rgba(0,0,0,0.05)]">
+        <div className="flex items-center justify-around px-2 py-2">
+          <NavLink to="/" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+            <LayoutDashboard size={20} />
+            <span className="text-[10px] font-medium">Home</span>
+          </NavLink>
+          <NavLink to="/wallet" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+            <Wallet size={20} />
+            <span className="text-[10px] font-medium">Wallet</span>
+          </NavLink>
+          <NavLink to="/deposit" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all relative", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+            <div className="absolute -top-4 w-12 h-12 bg-gradient-to-tr from-primary to-blue-500 rounded-full flex items-center justify-center text-white shadow-lg border-4 border-white dark:border-slate-900 transform active:scale-95 transition-transform">
+              <PlusCircle size={24} />
+            </div>
+            <span className="text-[10px] font-medium mt-6">Deposit</span>
+          </NavLink>
+          <NavLink to="/deposit-history" className={({isActive}) => cn("flex flex-col items-center gap-1 p-2 w-16 transition-all", isActive ? "text-primary" : "text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+            <History size={20} />
+            <span className="text-[10px] font-medium">History</span>
+          </NavLink>
+          <button onClick={() => setMobileMenuOpen(true)} className={cn("flex flex-col items-center gap-1 p-2 w-16 transition-all text-slate-500 hover:text-slate-900 dark:hover:text-white")}>
+            <MoreHorizontal size={20} />
+            <span className="text-[10px] font-medium">Menu</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="min-h-screen bg-white dark:bg-slate-900 flex text-slate-900 dark:text-slate-50">
-      {/* Sidebar */}
-      <aside 
-        className={cn(
-          "fixed md:static inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-800 border-r border-[#E5E7EB] dark:border-slate-700 transform transition-transform duration-300 flex flex-col",
-          isSidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
-        )}
-      >
-        <div className="h-16 flex items-center px-6 border-b border-[#E5E7EB] dark:border-slate-700">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex text-slate-900 dark:text-slate-50 relative pb-16 md:pb-0">
+      {/* Sidebar (Desktop Only) */}
+      <aside className="hidden md:flex sticky top-0 h-screen inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-900 border-r border-[#E5E7EB] dark:border-slate-800 flex-col">
+        <div className="h-16 flex items-center px-6 border-b border-[#E5E7EB] dark:border-slate-800">
           <div className="flex items-center gap-2 text-primary font-bold text-xl tracking-tight">
-            <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-white">
+            <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-white shadow-sm">
               <span className="font-sans font-bold text-lg">S</span>
             </div>
             Shopno Sonchoy
           </div>
-          <button 
-            className="ml-auto md:hidden text-slate-500 hover:text-slate-700"
-            onClick={() => setSidebarOpen(false)}
-          >
-            <X size={20} />
-          </button>
         </div>
         
         <div className="flex-1 overflow-y-auto py-4 px-3 space-y-1 scrollbar-hide">
@@ -180,11 +230,7 @@ export function AppLayout({ user }: { user: any }) {
             <NavLink
               key={item.path}
               to={item.path}
-              onClick={() => {
-                if (window.innerWidth < 768) {
-                  setSidebarOpen(false);
-                }
-              }}
+              onClick={() => {}}
               className={({ isActive }) => cn(
                 "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200",
                 isActive 
@@ -219,28 +265,33 @@ export function AppLayout({ user }: { user: any }) {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 relative">
         {/* Header */}
-        <header className="h-16 flex items-center justify-between px-4 sm:px-6 lg:px-8 border-b border-[#E5E7EB] dark:border-slate-700 bg-white/70 dark:bg-slate-800/70 backdrop-blur-md sticky top-0 z-40">
-          <div className="flex items-center gap-4">
+        <header className="h-16 flex items-center justify-between px-4 sm:px-6 lg:px-8 border-b border-[#E5E7EB] dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl sticky top-0 z-40">
+          <div className="flex items-center gap-3">
             <button 
-              className="md:hidden text-slate-500 hover:text-slate-700"
-              onClick={() => setSidebarOpen(true)}
+              onClick={() => setMobileMenuOpen(true)}
+              className="w-10 h-10 rounded-full bg-gradient-to-tr from-primary to-blue-500 flex items-center justify-center text-white font-bold shadow-md md:hidden hover:opacity-90 active:scale-95 transition-all"
             >
-              <Menu size={24} />
+              {user?.name?.charAt(0) || 'U'}
             </button>
-            <div className="relative max-w-md w-full hidden sm:block">
+            <div className="md:hidden flex flex-col justify-center">
+              <span className="font-bold text-slate-900 dark:text-white leading-tight truncate max-w-[150px]">Shopno Sonchoy</span>
+            </div>
+
+            {/* Desktop search */}
+            <div className="relative max-w-md w-full hidden md:block">
               <input 
                 type="text" 
                 placeholder={t('common.search')} 
-                className="w-64 pl-10 pr-4 py-2 bg-slate-100 dark:bg-slate-900 border-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-primary focus:ring-2 focus:ring-primary/20 rounded-full text-sm transition-all outline-none"
+                className="w-64 pl-10 pr-4 py-2 bg-slate-100 dark:bg-slate-800 border-transparent focus:bg-white dark:focus:bg-slate-700 focus:border-primary focus:ring-2 focus:ring-primary/20 rounded-full text-sm transition-all outline-none"
               />
               <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-4 relative">
+          <div className="flex items-center gap-3 relative">
             
             {/* Language Toggle */}
             <button
@@ -351,7 +402,7 @@ export function AppLayout({ user }: { user: any }) {
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8">
           <div className="max-w-7xl mx-auto">
             <Outlet />
           </div>
@@ -401,6 +452,72 @@ export function AppLayout({ user }: { user: any }) {
               >
                 {t('common.mark_read')}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Navigation */}
+      {renderBottomNav()}
+
+      {/* Mobile Menu Bottom Sheet */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-[100] md:hidden">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onClick={() => setMobileMenuOpen(false)}></div>
+          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-[32px] shadow-2xl transform transition-transform animate-in slide-in-from-bottom duration-300 pb-safe max-h-[85vh] flex flex-col">
+            <div className="p-5 flex justify-center shrink-0">
+              <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full"></div>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 pb-6 scrollbar-hide space-y-2">
+              <div className="flex items-center gap-4 mb-6 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-[#E5E7EB] dark:border-slate-700">
+                <div className="w-12 h-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xl">
+                  {user?.name?.charAt(0) || 'U'}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">{user?.name}</p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 truncate capitalize">{user?.role}</p>
+                </div>
+              </div>
+
+              <h3 className="px-2 pb-2 text-xs font-bold text-slate-400 uppercase tracking-widest">Menu</h3>
+              {SIDEBAR_ITEMS.map((item) => (
+                <NavLink
+                  key={item.path}
+                  to={item.path}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) => cn(
+                    "flex items-center justify-between p-4 rounded-2xl font-semibold transition-all active:scale-[0.98]",
+                    isActive 
+                      ? "bg-primary/10 text-primary" 
+                      : "text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800"
+                  )}
+                >
+                  {({ isActive }) => (
+                    <>
+                      <div className="flex items-center gap-4">
+                        <div className={cn("p-2.5 rounded-xl flex items-center justify-center shadow-sm", isActive ? "bg-primary text-white" : "bg-white dark:bg-slate-800 text-slate-500 border border-slate-100 dark:border-slate-700")}>
+                          <item.icon size={20} strokeWidth={isActive ? 2.5 : 2} />
+                        </div>
+                        {t(item.label)}
+                      </div>
+                      <ChevronRight size={18} className="text-slate-400" />
+                    </>
+                  )}
+                </NavLink>
+              ))}
+              <div className="mt-6 pt-6 border-t border-[#E5E7EB] dark:border-slate-800">
+                <button 
+                  onClick={handleLogout}
+                  className="w-full flex items-center justify-between p-4 rounded-2xl font-semibold text-danger hover:bg-danger/10 transition-colors active:scale-[0.98]"
+                >
+                  <div className="flex items-center gap-4">
+                    <div className="p-2.5 rounded-xl bg-danger text-white shadow-sm flex items-center justify-center">
+                      <LogOut size={20} strokeWidth={2.5} />
+                    </div>
+                    {t('sidebar.logout')}
+                  </div>
+                </button>
+              </div>
             </div>
           </div>
         </div>
