@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import api from '../../utils/api';
 import { useSocket } from '../../context/SocketContext';
 import { subscribeUserToPush } from '../../utils/push';
+import { toast } from 'sonner';
 
 const ADMIN_SIDEBAR = [
   { icon: LayoutDashboard, label: 'sidebar.dashboard', path: '/' },
@@ -42,30 +43,54 @@ export function AppLayout({ user }: { user: any }) {
   const [showNotifications, setShowNotifications] = useState(false);
   const [selectedBroadcast, setSelectedBroadcast] = useState<any | null>(null);
   const [broadcasts, setBroadcasts] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const { socket } = useSocket();
 
   useEffect(() => {
     fetchBroadcasts();
+    fetchNotifications();
 
     if (!socket) return;
     
     const handleNewBroadcast = (broadcast: any) => {
       setBroadcasts(prev => {
         if (!prev.find(b => b._id === broadcast._id)) {
+          toast.info(`New Broadcast: ${broadcast.title}`);
           return [broadcast, ...prev];
         }
         return prev;
       });
     };
 
+    const handleNewNotification = (notification: any) => {
+      // Check if notification is for this user or admin
+      if ((user.role === 'admin' && notification.forAdmin) || 
+          (notification.userId === user.id || notification.userId === user._id)) {
+        
+        setNotifications(prev => {
+          if (!prev.find(n => n._id === notification._id)) {
+            if (notification.type === 'success') toast.success(notification.title, { description: notification.message });
+            else if (notification.type === 'danger') toast.error(notification.title, { description: notification.message });
+            else if (notification.type === 'warning') toast.warning(notification.title, { description: notification.message });
+            else toast.info(notification.title, { description: notification.message });
+            
+            return [notification, ...prev];
+          }
+          return prev;
+        });
+      }
+    };
+
     socket.on('new_broadcast', handleNewBroadcast);
+    socket.on('new_notification', handleNewNotification);
 
     return () => {
       socket.off('new_broadcast', handleNewBroadcast);
+      socket.off('new_notification', handleNewNotification);
     };
-  }, [socket]);
+  }, [socket, user.id, user._id, user.role]);
 
   // Subscribe to push notifications if permitted
   useEffect(() => {
@@ -85,21 +110,34 @@ export function AppLayout({ user }: { user: any }) {
   const fetchBroadcasts = async () => {
     try {
       const res = await api.get('/broadcasts');
-      // Show unread broadcasts to members, and all broadcasts (or unread too) to admins.
-      // Usually admins don't need notifications as much, but let's filter for unread for everyone.
-      const unread = res.data.filter((b: any) => !b.readBy.includes(user._id));
+      const unread = res.data.filter((b: any) => !b.readBy.includes(user._id || user.id));
       setBroadcasts(unread);
     } catch (err) {
       console.error('Failed to fetch broadcasts', err);
     }
   };
 
-  const handleMarkAsRead = async (id: string) => {
+  const fetchNotifications = async () => {
     try {
-      await api.put(`/broadcasts/${id}/read`);
-      setBroadcasts(prev => prev.filter(b => b._id !== id));
+      const res = await api.get('/inapp-notifications');
+      const unread = res.data.filter((n: any) => !n.isRead);
+      setNotifications(unread);
     } catch (err) {
-      console.error('Failed to mark broadcast as read', err);
+      console.error('Failed to fetch notifications', err);
+    }
+  };
+
+  const handleMarkAsRead = async (id: string, isNotification = false) => {
+    try {
+      if (isNotification) {
+        await api.put(`/inapp-notifications/${id}/read`);
+        setNotifications(prev => prev.filter(n => n._id !== id));
+      } else {
+        await api.put(`/broadcasts/${id}/read`);
+        setBroadcasts(prev => prev.filter(b => b._id !== id));
+      }
+    } catch (err) {
+      console.error('Failed to mark as read', err);
     }
   };
 
@@ -217,7 +255,7 @@ export function AppLayout({ user }: { user: any }) {
               className="relative p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors bg-slate-100 dark:bg-slate-800 rounded-full"
             >
               <Bell size={18} />
-              {broadcasts.length > 0 && (
+              {(broadcasts.length > 0 || notifications.length > 0) && (
                 <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-danger border-2 border-white dark:border-slate-800"></span>
               )}
             </button>
@@ -228,12 +266,45 @@ export function AppLayout({ user }: { user: any }) {
                   <h3 className="font-bold text-slate-900 dark:text-white">{t('common.notifications')}</h3>
                 </div>
                 <div className="max-h-80 overflow-y-auto">
-                  {broadcasts.length === 0 ? (
+                  {(broadcasts.length === 0 && notifications.length === 0) ? (
                     <div className="p-6 text-center text-slate-500 text-sm">
                       {t('common.no_notifications')}
                     </div>
                   ) : (
                     <div className="divide-y divide-[#E5E7EB] dark:divide-slate-700">
+                      {notifications.map(n => (
+                        <div 
+                          key={n._id} 
+                          className="p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                        >
+                          <div className="flex justify-between items-start mb-1">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              n.type === 'danger' ? 'bg-danger/10 text-danger' :
+                              n.type === 'warning' ? 'bg-warning/10 text-warning' :
+                              n.type === 'success' ? 'bg-success/10 text-success' :
+                              'bg-primary/10 text-primary'
+                            }`}>
+                              {n.type || 'SYSTEM'}
+                            </span>
+                            <button 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMarkAsRead(n._id, true);
+                              }}
+                              className="text-xs text-primary hover:underline font-medium"
+                            >
+                              {t('common.mark_read')}
+                            </button>
+                          </div>
+                          <h4 className="font-bold text-sm text-slate-900 dark:text-white mt-1">{n.title}</h4>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 line-clamp-2">
+                            {n.message}
+                          </p>
+                          <p className="text-[10px] text-slate-400 mt-2">
+                            {new Date(n.date).toLocaleString()}
+                          </p>
+                        </div>
+                      ))}
                       {broadcasts.map(b => (
                         <div 
                           key={b._id} 
@@ -250,12 +321,12 @@ export function AppLayout({ user }: { user: any }) {
                               b.type === 'success' ? 'bg-success/10 text-success' :
                               'bg-primary/10 text-primary'
                             }`}>
-                              {b.type}
+                              BROADCAST
                             </span>
                             <button 
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleMarkAsRead(b._id);
+                                handleMarkAsRead(b._id, false);
                               }}
                               className="text-xs text-primary hover:underline font-medium"
                             >
@@ -323,7 +394,7 @@ export function AppLayout({ user }: { user: any }) {
               </button>
               <button 
                 onClick={() => {
-                  handleMarkAsRead(selectedBroadcast._id);
+                  handleMarkAsRead(selectedBroadcast._id, false);
                   setSelectedBroadcast(null);
                 }}
                 className="px-4 py-2 bg-primary hover:bg-primary-dark text-white rounded-lg text-sm font-medium transition-colors"

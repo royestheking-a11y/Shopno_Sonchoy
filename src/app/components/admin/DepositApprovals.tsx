@@ -117,6 +117,7 @@ export function DepositApprovals() {
                 <th className="px-6 py-4">{t('admin_deposits.col_trx_id')}</th>
                 <th className="px-6 py-4">{t('admin_deposits.col_member')}</th>
                 <th className="px-6 py-4">{t('admin_deposits.col_amount')}</th>
+                <th className="px-6 py-4">For Month</th>
                 <th className="px-6 py-4">{t('admin_deposits.col_method')}</th>
                 <th className="px-6 py-4">{t('admin_deposits.col_date')}</th>
                 <th className="px-6 py-4">{t('admin_deposits.col_status')}</th>
@@ -133,6 +134,7 @@ export function DepositApprovals() {
                       <Skeleton className="h-3 w-20" />
                     </td>
                     <td className="px-6 py-4"><Skeleton className="h-4 w-20" /></td>
+                    <td className="px-6 py-4"><Skeleton className="h-4 w-16" /></td>
                     <td className="px-6 py-4"><Skeleton className="h-4 w-16" /></td>
                     <td className="px-6 py-4"><Skeleton className="h-4 w-32" /></td>
                     <td className="px-6 py-4"><Skeleton className="h-6 w-20 rounded-full" /></td>
@@ -165,6 +167,7 @@ export function DepositApprovals() {
                     <div className="text-xs text-slate-500">{txn.userId?.memberId}</div>
                   </td>
                   <td className="px-6 py-4 font-bold text-success">৳ {txn.amount.toLocaleString()}</td>
+                  <td className="px-6 py-4 text-slate-600 dark:text-slate-300 font-medium">{txn.forMonth || '-'}</td>
                   <td className="px-6 py-4 text-slate-600 dark:text-slate-300 capitalize">{txn.method}</td>
                   <td className="px-6 py-4 text-slate-600 dark:text-slate-300">{new Date(txn.date).toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
                   <td className="px-6 py-4">

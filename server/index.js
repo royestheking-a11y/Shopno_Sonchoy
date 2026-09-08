@@ -16,6 +16,7 @@ const reportRoutes = require('./routes/reports');
 const settingRoutes = require('./routes/settings');
 const broadcastRoutes = require('./routes/broadcasts');
 const notificationRoutes = require('./routes/notifications');
+const inappNotificationRoutes = require('./routes/inapp_notifications');
 const transactionRoutes = require('./routes/transactions');
 
 const app = express();
@@ -56,6 +57,7 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/settings', settingRoutes);
 app.use('/api/broadcasts', broadcastRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/inapp-notifications', inappNotificationRoutes);
 app.use('/api/transactions', transactionRoutes);
 app.use('/api/webauthn', require('./routes/webauthn'));
 

@@ -4,8 +4,37 @@ const Deposit = require('../models/Deposit');
 const User = require('../models/User');
 const Ledger = require('../models/Ledger');
 const MasterWallet = require('../models/MasterWallet');
+const Setting = require('../models/Setting');
+const Notification = require('../models/Notification');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
 const { sendEmail } = require('../utils/emailHelper');
+
+const getNextMonthStr = (currentStr) => {
+  if (!currentStr) {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+  const [year, month] = currentStr.split('-').map(Number);
+  let nextYear = year;
+  let nextMonth = month + 1;
+  if (nextMonth > 12) {
+    nextMonth = 1;
+    nextYear++;
+  }
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
+};
+
+const sendInAppNotification = async (io, data) => {
+  try {
+    const notification = new Notification(data);
+    await notification.save();
+    if (io) {
+      io.emit('new_notification', notification);
+    }
+  } catch (err) {
+    console.error('Failed to send notification', err);
+  }
+};
 
 // Get all deposits
 router.get('/', verifyToken, async (req, res) => {
@@ -33,16 +62,59 @@ router.post('/', verifyToken, async (req, res) => {
       return res.status(400).json({ error: 'Minimum deposit amount is 500' });
     }
 
-    const deposit = new Deposit({
-      userId: req.user.id,
-      ...req.body
-    });
-    const saved = await deposit.save();
+    const setting = await Setting.findOne() || { monthlyDepositAmount: 1000 };
+    const monthlyLimit = setting.monthlyDepositAmount || 1000;
+    
+    let totalAmount = req.body.amount;
+    let chunks = Math.ceil(totalAmount / monthlyLimit);
+    
+    // Find latest deposit to determine starting month
+    const latestDeposit = await Deposit.findOne({ userId: req.user.id }).sort({ forMonth: -1 });
+    let startMonth;
+    if (latestDeposit?.forMonth) {
+      startMonth = getNextMonthStr(latestDeposit.forMonth);
+    } else {
+      const userDoc = await User.findById(req.user.id);
+      const d = new Date(userDoc?.createdAt || new Date());
+      startMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    const depositsToSave = [];
+    let currentMonth = startMonth;
+    let remainingAmount = totalAmount;
+
+    const reference = req.body.reference;
+    const method = req.body.method;
+
+    for (let i = 0; i < chunks; i++) {
+      let amountForThisChunk = remainingAmount > monthlyLimit ? monthlyLimit : remainingAmount;
+      depositsToSave.push({
+        userId: req.user.id,
+        amount: amountForThisChunk,
+        method: method,
+        reference: reference,
+        forMonth: currentMonth,
+        status: 'pending'
+      });
+      remainingAmount -= amountForThisChunk;
+      currentMonth = getNextMonthStr(currentMonth);
+    }
+
+    const savedDeposits = await Deposit.insertMany(depositsToSave);
     
     const io = req.app.get('io');
     if (io) io.emit('data_updated');
 
-    res.status(201).json(saved);
+    // Notify admins
+    const user = await User.findById(req.user.id);
+    await sendInAppNotification(io, {
+      title: 'New Deposit Request',
+      message: `${user.name} requested a deposit of ৳${totalAmount.toLocaleString()}`,
+      type: 'info',
+      forAdmin: true
+    });
+
+    res.status(201).json(savedDeposits);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -64,6 +136,8 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
     deposit.approvedBy = req.user.id;
     await deposit.save();
 
+    const io = req.app.get('io');
+
     if (status === 'approved') {
       // Update User balance
       const user = await User.findById(deposit.userId);
@@ -81,7 +155,7 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
       // Create Ledger entry
       const ledgerEntry = new Ledger({
         type: 'deposit',
-        description: `Deposit by User ${user.memberId || user.name}`,
+        description: `Deposit by User ${user.memberId || user.name} for ${deposit.forMonth}`,
         debitAccount: 'User Wallet / External',
         debitAmount: deposit.amount,
         creditAccount: 'Master Wallet',
@@ -89,6 +163,14 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
         referenceId: deposit._id
       });
       await ledgerEntry.save();
+
+      // Notify User
+      await sendInAppNotification(io, {
+        userId: user._id,
+        title: 'Deposit Approved',
+        message: `Your deposit of ৳${deposit.amount.toLocaleString()} for ${deposit.forMonth} has been approved.`,
+        type: 'success'
+      });
 
       // Send Email Notification
       try {
@@ -141,9 +223,15 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
       } catch (emailErr) {
         console.error('Failed to send deposit approval email:', emailErr.response?.data || emailErr.message);
       }
+    } else if (status === 'rejected') {
+      await sendInAppNotification(io, {
+        userId: deposit.userId,
+        title: 'Deposit Rejected',
+        message: `Your deposit of ৳${deposit.amount.toLocaleString()} has been rejected.`,
+        type: 'danger'
+      });
     }
 
-    const io = req.app.get('io');
     if (io) io.emit('data_updated');
 
     res.json(deposit);
@@ -170,27 +258,53 @@ router.post('/admin-bypass', verifyToken, verifyAdmin, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const deposit = new Deposit({
-      userId,
-      amount,
-      date: date || new Date(),
-      method: method || 'admin_bypass',
-      reference: reference || 'Added by Admin',
-      status: 'approved',
-      approvedAt: new Date(),
-      approvedBy: req.user.id
-    });
+    const setting = await Setting.findOne() || { monthlyDepositAmount: 1000 };
+    const monthlyLimit = setting.monthlyDepositAmount || 1000;
     
-    await deposit.save();
+    let totalAmount = amount;
+    let chunks = Math.ceil(totalAmount / monthlyLimit);
+    
+    // Find latest deposit to determine starting month
+    const latestDeposit = await Deposit.findOne({ userId }).sort({ forMonth: -1 });
+    let startMonth;
+    if (latestDeposit?.forMonth) {
+      startMonth = getNextMonthStr(latestDeposit.forMonth);
+    } else {
+      const d = new Date(date || user.createdAt || new Date());
+      startMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    const depositsToSave = [];
+    let currentMonth = startMonth;
+    let remainingAmount = totalAmount;
+
+    for (let i = 0; i < chunks; i++) {
+      let amountForThisChunk = remainingAmount > monthlyLimit ? monthlyLimit : remainingAmount;
+      depositsToSave.push({
+        userId,
+        amount: amountForThisChunk,
+        date: date || new Date(),
+        method: method || 'admin_bypass',
+        reference: reference || 'Added by Admin',
+        forMonth: currentMonth,
+        status: 'approved',
+        approvedAt: new Date(),
+        approvedBy: req.user.id
+      });
+      remainingAmount -= amountForThisChunk;
+      currentMonth = getNextMonthStr(currentMonth);
+    }
+
+    const savedDeposits = await Deposit.insertMany(depositsToSave);
 
     // Update User balance
-    user.balance += deposit.amount;
+    user.balance += totalAmount;
     await user.save();
 
     // Update Master Wallet
     let masterWallet = await MasterWallet.findOne();
     if (!masterWallet) masterWallet = new MasterWallet();
-    masterWallet.balance += deposit.amount;
+    masterWallet.balance += totalAmount;
     masterWallet.lastUpdated = new Date();
     masterWallet.updatedBy = req.user.id;
     await masterWallet.save();
@@ -198,19 +312,27 @@ router.post('/admin-bypass', verifyToken, verifyAdmin, async (req, res) => {
     // Create Ledger entry
     const ledgerEntry = new Ledger({
       type: 'deposit',
-      description: `Admin Bypass Deposit for User ${user.memberId || user.name}`,
+      description: `Admin Bypass Deposit for User ${user.memberId || user.name} (${chunks} months)`,
       debitAccount: 'User Wallet / External',
-      debitAmount: deposit.amount,
+      debitAmount: totalAmount,
       creditAccount: 'Master Wallet',
-      creditAmount: deposit.amount,
-      referenceId: deposit._id
+      creditAmount: totalAmount,
+      referenceId: savedDeposits[0]._id // just linking to the first one
     });
     await ledgerEntry.save();
 
     const io = req.app.get('io');
     if (io) io.emit('data_updated');
 
-    res.status(201).json(deposit);
+    // Notify user
+    await sendInAppNotification(io, {
+      userId: user._id,
+      title: 'Deposit Added',
+      message: `An admin has added a deposit of ৳${totalAmount.toLocaleString()} to your account.`,
+      type: 'success'
+    });
+
+    res.status(201).json(savedDeposits);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
