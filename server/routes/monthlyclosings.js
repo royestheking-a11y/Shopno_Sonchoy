@@ -33,7 +33,7 @@ router.post('/', verifyToken, verifyAdmin, async (req, res) => {
       if (existing) throw new HttpError(400, 'Month already closed');
 
       const settings = await Setting.findOne().session(session);
-      const monthlyInterestRate = (settings?.globalInterestRate ?? 5) / 100 / 12;
+      const monthlyInterestRate = (settings?.globalInterestRate ?? 5) / 100; // the rate is per month
       const expectedDeposit = settings?.monthlyDepositAmount || 1000;
 
       const startDate = new Date(year, month - 1, 1);
