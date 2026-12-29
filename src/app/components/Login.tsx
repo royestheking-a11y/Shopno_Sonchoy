@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, Mail, Lock, ArrowRight, Building2, Globe2, Fingerprint, ScanFace, Activity, Eye, EyeOff } from 'lucide-react';
+import { ShieldCheck, Mail, Lock, ArrowRight, Building2, Globe2, Fingerprint, Activity, Eye, EyeOff } from 'lucide-react';
 import api from '../../utils/api';
 import { motion, AnimatePresence } from 'motion/react';
 import { useTranslation } from 'react-i18next';
-import { startAuthentication } from '@simplewebauthn/browser';
+import { getSavedFingerprint, loginWithFingerprint } from '../../utils/fingerprint';
 
 export function Login() {
   const [email, setEmail] = useState('');
@@ -12,7 +12,7 @@ export function Login() {
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
-  const [loginMethod, setLoginMethod] = useState<'password' | 'biometric'>('password');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'biometric'>(getSavedFingerprint() ? 'biometric' : 'password');
   const [isScanning, setIsScanning] = useState(false);
   const [scanSuccess, setScanSuccess] = useState(false);
   const { t, i18n } = useTranslation();
@@ -33,34 +33,17 @@ export function Login() {
     setError('');
     
     try {
-      // 1. Get authentication options from server (no email needed!)
-      const resp = await api.get('/webauthn/generate-authentication-options');
-      const { options, challengeId } = resp.data;
-      
-      // 2. Pass options to browser to authenticate
-      const asseResp = await startAuthentication({ optionsJSON: options });
-      
-      // 3. Send response back to server for verification
-      const verifyResp = await api.post('/webauthn/verify-authentication', {
-        challengeId,
-        response: asseResp
-      });
-      
-      if (verifyResp.data.verified) {
-        setScanSuccess(true);
-        setTimeout(() => {
-          localStorage.setItem('shopno_auth', JSON.stringify(verifyResp.data));
-          window.location.href = '/';
-        }, 1000);
-      } else {
-        setIsScanning(false);
-        setError('Authentication failed. Please try again.');
-      }
+      const auth = await loginWithFingerprint();
+      setScanSuccess(true);
+      setTimeout(() => {
+        localStorage.setItem('shopno_auth', JSON.stringify(auth));
+        window.location.href = '/';
+      }, 400);
     } catch (err: any) {
       console.error(err);
       setIsScanning(false);
       if (err.name === 'NotAllowedError') {
-        setError('Biometric authentication cancelled or timed out.');
+        setError(t('fingerprint.login_cancelled'));
       } else {
         setError(err.response?.data?.message || err.response?.data?.error || err.message || t('login.error_biometric') || 'Error with biometric login');
       }
@@ -190,7 +173,7 @@ export function Login() {
               onClick={() => { setLoginMethod('biometric'); setError(''); }}
               className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold transition-all duration-300 relative z-10 ${loginMethod === 'biometric' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-700'}`}
             >
-              <ScanFace size={16} /> {t('login.biometric_tab')}
+              <Fingerprint size={16} /> {t('login.biometric_tab')}
             </button>
           </div>
 
@@ -341,12 +324,12 @@ export function Login() {
                     <h3 className="font-bold text-slate-900 text-lg">
                       {scanSuccess ? t('login.biometric_title_success') : isScanning ? t('login.biometric_title_scanning') : t('login.biometric_title_default')}
                     </h3>
-                    <p className="text-slate-500 text-sm font-medium h-5">
+                    <p className="text-slate-500 text-sm font-medium min-h-5">
                       {scanSuccess 
                         ? t('login.biometric_desc_success')
                         : isScanning 
                           ? t('login.biometric_desc_scanning') 
-                          : t('login.biometric_desc_default')}
+                          : t(getSavedFingerprint() ? 'login.biometric_desc_default' : 'fingerprint.login_not_set_up')}
                     </p>
                   </div>
                 </motion.div>

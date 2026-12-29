@@ -3,7 +3,7 @@ import { Search, Plus, MoreVertical, Filter, Download, Edit, Key, Trash2, X, Shi
 import { cn } from './Layout';
 import api from '../../utils/api';
 import { useTranslation } from 'react-i18next';
-import { generateMembersReport } from '../../utils/pdfGenerator';
+import { generateMembersReport } from '../../utils/pdf';
 import { Skeleton } from './ui/skeleton';
 import { useSocket } from '../../context/SocketContext';
 import { toast } from 'sonner';

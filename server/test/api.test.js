@@ -34,8 +34,10 @@ const newLoan = async (amount = 1000, rate = 5) => {
   const { body } = await call(member, 'POST', '/loans', { amount });
   const res = await call(admin, 'PUT', `/loans/${body._id}/status`, { status: 'approved', interestRate: rate });
   assert.equal(res.status, 200);
+  await Loan.updateOne({ _id: body._id }, { approvalDate: new Date('2019-12-20') }); // so 2020 closings apply
   return res.body;
 };
+const joined = (user, date) => User.collection.updateOne({ _id: user._id }, { $set: { createdAt: new Date(date) } });
 
 before(async () => {
   await mongoose.connect(uri);
@@ -219,6 +221,7 @@ test('repaying from the wallet does not add cash to the master wallet', async ()
 
 test('5% is added every month to what is owed, and penalties do not add cash', async () => {
   const loan = await newLoan(10000, 5);
+  for (const user of [member, other]) await joined(user, '2019-06-01');
   const before = await cash();
   const close = (month) => call(admin, 'POST', '/monthlyclosings', { month, year: 2020 });
   const results = await Promise.all([close(1), close(1)]);
@@ -318,7 +321,85 @@ test('corrections are admin only, checked, and applied once', async () => {
 
 test('a correction warns when a closing already counted the wrong entry', async () => {
   await addDeposit(member, 3000);
-  const now = new Date();
-  await call(admin, 'POST', '/monthlyclosings', { month: now.getMonth() + 1, year: now.getFullYear() });
+  await User.updateOne({ _id: member._id }, { advanceMonths: 2 });
+  await call(admin, 'POST', '/monthlyclosings', { month: 1, year: 2020 });
   assert.equal((await correct(member, 3000, 1000)).body.advanceNeedsCheck, true);
+});
+
+// ---------- Automatic monthly closing ----------
+
+const { runDueClosings } = require('../utils/monthlyClosing');
+const Setting = require('../models/Setting');
+const paid = (user, forMonth, date, extra = {}) =>
+  Deposit.create({ userId: user._id, amount: 1000, method: 'bKash', forMonth, date: new Date(date), status: 'approved', ...extra });
+const fines = async (user) => (await Ledger.find({ type: 'penalty', referenceId: user._id })).map(l => l.description.match(/\d{4}-\d{2}/)[0]).sort();
+
+test('late members are fined automatically; on-time and advance payers are not', async () => {
+  await Setting.create({ autoClosingFrom: '2020-01' });
+  const late = await User.create({ memberId: 'late', name: 'late', email: 'late@example.com', password: 'secret1' });
+  for (const user of [member, other, late]) await joined(user, '2019-06-01');
+
+  // member pays January to April on 5 January
+  for (const m of ['2020-01', '2020-02', '2020-03', '2020-04']) await paid(member, m, '2020-01-05');
+  // other pays on the 10th at 11 pm Bangladesh time; February is sent in time but still waiting for an admin
+  await paid(other, '2020-01', '2020-01-10T17:00:00Z');
+  await paid(other, '2020-02', '2020-02-03', { status: 'pending' });
+  // late pays January on the 11th (Bangladesh time) and never pays February
+  await paid(late, '2020-01', '2020-01-10T18:30:00Z');
+
+  await runDueClosings(null, new Date('2020-01-31T17:00:00Z')); // still January in Bangladesh
+  assert.deepEqual(await fines(late), []);
+  await runDueClosings(null, new Date('2020-01-31T18:30:00Z')); // 1 February
+  assert.deepEqual(await fines(late), ['2020-01']);
+
+  // The server was down for a while: February and March are caught up, and only once.
+  await Promise.allSettled([1, 2].map(() => runDueClosings(null, new Date('2020-04-02'))));
+  await runDueClosings(null, new Date('2020-04-02'));
+  assert.deepEqual(await fines(late), ['2020-01', '2020-02', '2020-03']);
+  assert.deepEqual(await fines(other), ['2020-03']);
+  assert.deepEqual(await fines(member), []);
+  assert.equal((await fresh(late)).balance, -150);
+  assert.equal(await cash(), 0);
+  assert.equal(await Notification.countDocuments({ userId: late._id }), 3);
+});
+
+test('switching it on never fines months from before, nor members who joined later', async () => {
+  await joined(member, '2019-06-01');
+  await joined(other, '2020-05-20');
+  await runDueClosings(null, new Date('2020-05-15'));
+  assert.equal(await Ledger.countDocuments(), 0);
+  await runDueClosings(null, new Date('2020-06-02'));
+  assert.deepEqual(await fines(member), ['2020-05']);
+  assert.deepEqual(await fines(other), []);
+});
+
+test('a loan taken after the month ended gets no interest for that month', async () => {
+  const loan = await newLoan(1000, 5);
+  await Loan.updateOne({ _id: loan._id }, { approvalDate: new Date('2020-02-02') });
+  await Setting.create({ autoClosingFrom: '2020-01' });
+  await runDueClosings(null, new Date('2020-02-05'));
+  assert.equal((await fresh(member)).loanBalance, 1000);
+  await runDueClosings(null, new Date('2020-03-01'));
+  assert.equal((await fresh(member)).loanBalance, 1050);
+});
+
+test('a month that has not ended cannot be closed, and a reset does not cause fines', async () => {
+  const now = new Date();
+  assert.equal((await call(admin, 'POST', '/monthlyclosings', { month: now.getMonth() + 1, year: now.getFullYear() })).status, 400);
+  await Setting.create({ autoClosingFrom: '2020-01' });
+  await joined(member, '2019-06-01');
+  await call(admin, 'POST', '/settings/reset-transactions');
+  await runDueClosings(null);
+  assert.equal(await Ledger.countDocuments(), 0);
+});
+
+// ---------- Fingerprint ----------
+
+test('turning on fingerprint login needs the password', async () => {
+  const start = (user, password) => call(user, 'POST', '/webauthn/generate-registration-options', { password });
+  assert.equal((await start(null, 'secret1')).status, 401);
+  assert.equal((await start(member, 'wrong')).status, 400);
+  const ok = await start(member, 'secret1');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.authenticatorSelection.userVerification, 'required');
 });

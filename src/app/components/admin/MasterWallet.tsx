@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Skeleton } from '../ui/skeleton';
 import { useSocket } from '../../../context/SocketContext';
 import { toast } from 'sonner';
-import { generateWithdrawalExpenseReport } from '../../../utils/pdfGenerator';
+import { generateWithdrawalExpenseReport } from '../../../utils/pdf';
 
 export function MasterWallet() {
   const { t } = useTranslation();
@@ -24,10 +24,10 @@ export function MasterWallet() {
   const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     try {
       setIsDownloading(true);
-      generateWithdrawalExpenseReport(withdrawals, totalWithdrawn, t);
+      await generateWithdrawalExpenseReport(withdrawals, totalWithdrawn, t);
       toast.success("Withdrawal & Expense Report PDF downloaded!");
     } catch (err) {
       console.error("PDF generation failed", err);

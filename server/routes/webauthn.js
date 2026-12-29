@@ -9,19 +9,18 @@ const {
   verifyAuthenticationResponse,
 } = require('@simplewebauthn/server');
 
-// Using basic auth middleware to get logged in user for registration
-const auth = async (req, res, next) => {
+const { verifyToken } = require('../middleware/auth');
+const { sendError } = require('../utils/db');
+
+const auth = [verifyToken, async (req, res, next) => {
   try {
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) return res.status(401).json({ message: 'No auth token' });
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = await User.findById(decoded.id);
+    req.user = await User.findById(req.user.id);
     if (!req.user) return res.status(404).json({ message: 'User not found' });
     next();
   } catch (err) {
-    res.status(401).json({ message: 'Invalid token' });
+    sendError(res, err);
   }
-};
+}];
 
 const rpName = 'Shopno Sonchoy';
 
@@ -50,9 +49,13 @@ const getWebAuthnConfig = (req) => {
   return { rpID, expectedOrigin };
 };
 
-router.get('/generate-registration-options', auth, async (req, res) => {
+// Turning fingerprint login on needs the password once
+router.post('/generate-registration-options', auth, async (req, res) => {
   try {
     const user = req.user;
+    if (!await user.comparePassword(String(req.body.password || ''))) {
+      return res.status(400).json({ error: 'Wrong password' });
+    }
     const { rpID } = getWebAuthnConfig(req);
 
     // Convert MongoDB ObjectId string to Uint8Array for SimpleWebAuthn compatibility
@@ -65,15 +68,10 @@ router.get('/generate-registration-options', auth, async (req, res) => {
       userID: userIDUint8Array,
       userName: user.email,
       userDisplayName: user.name,
-      // Don't prompt users for their authenticator if they already registered it
-      excludeCredentials: user.passkeys.map(passkey => ({
-        id: passkey.credentialID,
-        type: 'public-key',
-        transports: passkey.transports,
-      })),
       authenticatorSelection: {
+        authenticatorAttachment: 'platform', // this device's own sensor
         residentKey: 'required',
-        userVerification: 'preferred',
+        userVerification: 'required',
       },
     });
 
@@ -121,11 +119,11 @@ router.post('/verify-registration', auth, async (req, res) => {
         transports: credential.transports || body.response.transports || [],
       };
 
-      user.passkeys.push(newPasskey);
+      user.passkeys = [...user.passkeys, newPasskey].slice(-10); // newest 10 devices
       user.currentChallenge = undefined;
       await user.save();
 
-      return res.json({ verified: true });
+      return res.json({ verified: true, credentialId: credential.id });
     }
 
     res.status(400).json({ error: 'Verification failed' });
@@ -135,13 +133,29 @@ router.post('/verify-registration', auth, async (req, res) => {
   }
 });
 
+// Turn fingerprint login off for one device
+router.delete('/passkeys/:credentialId', auth, async (req, res) => {
+  try {
+    req.user.passkeys = req.user.passkeys.filter(p => p.credentialID !== req.params.credentialId);
+    await req.user.save();
+    res.json({ removed: true });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
 router.get('/generate-authentication-options', async (req, res) => {
   try {
     const { rpID } = getWebAuthnConfig(req);
+    const { credentialId } = req.query;
 
     const options = await generateAuthenticationOptions({
       rpID,
-      userVerification: 'preferred',
+      userVerification: 'required',
+      // With the id saved on this device, the browser asks for the fingerprint straight away
+      allowCredentials: typeof credentialId === 'string' && /^[\w-]+$/.test(credentialId)
+        ? [{ id: credentialId, transports: ['internal'] }]
+        : undefined,
     });
 
     // We save the challenge temporarily in a standalone collection since we don't know the user yet
@@ -165,7 +179,7 @@ router.post('/verify-authentication', async (req, res) => {
     const { rpID, expectedOrigin } = getWebAuthnConfig(req);
     
     const Challenge = require('../models/Challenge');
-    const challengeDoc = await Challenge.findById(challengeId);
+    const challengeDoc = await Challenge.findByIdAndDelete(challengeId); // each challenge works once
     
     if (!challengeDoc) {
       return res.status(400).json({ message: 'Authentication session expired or invalid. Please try again.' });
@@ -191,7 +205,7 @@ router.post('/verify-authentication', async (req, res) => {
     );
 
     if (!passkey) {
-      return res.status(400).json({ message: 'Credential not recognized' });
+      return res.status(400).json({ code: 'unknown_credential', message: 'This fingerprint is no longer set up. Log in with your password and turn it on again in Settings.' });
     }
 
     let verification;
@@ -219,7 +233,6 @@ router.post('/verify-authentication', async (req, res) => {
       // Update counter
       passkey.counter = authenticationInfo.newCounter;
       await user.save();
-      await Challenge.findByIdAndDelete(challengeId); // Clean up
 
       const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '1d' });
       return res.json({ verified: true, token, user });

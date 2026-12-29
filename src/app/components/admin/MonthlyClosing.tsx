@@ -1,45 +1,28 @@
-import React, { useState } from 'react';
-import { Calendar, Play, AlertTriangle, CheckCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { AlertTriangle, CalendarCheck, CheckCircle } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import api from '../../../utils/api';
 import { useTranslation } from 'react-i18next';
+import { Skeleton } from '../ui/skeleton';
+import { useSocket } from '../../../context/SocketContext';
 
 export function MonthlyClosing() {
-  const { t } = useTranslation();
-  const [status, setStatus] = useState<'idle' | 'running' | 'success'>('idle');
-  const [log, setLog] = useState<string[]>([]);
+  const { t, i18n } = useTranslation();
+  const { updateTicker } = useSocket();
+  const [closings, setClosings] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
-  const EXPECTED_MONTHLY_DEPOSIT = 1000; // Expected deposit amount
-  const PENALTY_PERCENTAGE = 0.05; // 5% penalty of expected amount
-  const DEFAULT_LOAN_INTEREST = 0.05; // 5% monthly loan interest
+  useEffect(() => {
+    api.get('/monthlyclosings')
+      .then(res => { setClosings(res.data); setFailed(false); })
+      .catch(err => { console.error('Failed to fetch closings', err); setFailed(true); })
+      .finally(() => setLoading(false));
+  }, [updateTicker]);
 
-  const runClosing = async () => {
-    setStatus('running');
-    setLog([t('admin_monthly_closing.log_start')]);
-
-    try {
-      const currentMonth = new Date().getMonth() + 1; // 1-12
-      const currentYear = new Date().getFullYear();
-
-      const res = await api.post('/monthlyclosings', {
-        month: currentMonth,
-        year: currentYear
-      });
-
-      setLog([
-        t('admin_monthly_closing.log_success'),
-        `${t('admin_monthly_closing.log_total_deposits')}: ৳${res.data.totalDeposits}`,
-        `${t('admin_monthly_closing.log_total_loans')}: ৳${res.data.totalLoans}`,
-        `${t('admin_monthly_closing.log_profit')}: ৳${res.data.profit}`,
-        `Penalties Applied: ${res.data.penaltiesApplied}`,
-        `Advance Payments Processed: ${res.data.advancePaymentsProcessed}`
-      ]);
-      setStatus('success');
-    } catch (err: any) {
-      console.error(err);
-      setLog([t('admin_monthly_closing.log_error'), err.response?.data?.message || err.message]);
-      setStatus('idle');
-    }
-  };
+  const monthName = (c: any) => new Date(c.year, c.month - 1, 1)
+    .toLocaleDateString(i18n.language === 'bn' ? 'bn-BD' : 'en-US', { month: 'long', year: 'numeric' });
+  const taka = (n: number) => `৳ ${(n || 0).toLocaleString()}`;
 
   return (
     <div className="space-y-6">
@@ -48,55 +31,52 @@ export function MonthlyClosing() {
         <p className="text-sm text-slate-500 dark:text-slate-400">{t('admin_monthly_closing.subtitle')}</p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-white dark:bg-slate-800 p-6 rounded-3xl shadow-premium border border-[#E5E7EB] dark:border-slate-700">
-          <div className="mb-6 flex items-center gap-3 text-slate-900 dark:text-white font-bold text-lg">
-            <Calendar className="text-primary" />
-            <span>{t('admin_monthly_closing.execute_closing')}</span>
-          </div>
-
-          <div className="space-y-4 mb-8 text-sm text-slate-600 dark:text-slate-300">
-            <div className="flex items-start gap-3 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl">
-              <AlertTriangle className="text-amber-500 shrink-0 mt-0.5" size={18} />
-              <p>{t('admin_monthly_closing.penalty_warning')}</p>
-            </div>
-            <div className="flex items-start gap-3 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl">
-              <AlertTriangle className="text-blue-500 shrink-0 mt-0.5" size={18} />
-              <p>{t('admin_monthly_closing.interest_warning')}</p>
-            </div>
-          </div>
-
-          <button
-            onClick={runClosing}
-            disabled={status === 'running'}
-            className="w-full flex items-center justify-center gap-2 bg-primary hover:bg-primary-dark text-white py-3.5 rounded-xl font-bold transition-all shadow-md disabled:opacity-50"
-          >
-            {status === 'running' ? (
-              <span className="animate-pulse">{t('admin_monthly_closing.processing')}</span>
-            ) : (
-              <>
-                <Play size={18} /> {t('admin_monthly_closing.run_processing')}
-              </>
-            )}
-          </button>
+      <div className="bg-white dark:bg-slate-800 p-6 rounded-3xl shadow-premium border border-[#E5E7EB] dark:border-slate-700">
+        <div className="mb-4 flex items-center gap-3 text-slate-900 dark:text-white font-bold text-lg">
+          <CheckCircle className="text-success" /> {t('admin_monthly_closing.auto_on')}
         </div>
-
-        <div className="bg-slate-900 rounded-3xl shadow-premium border border-slate-700 p-6 flex flex-col h-[400px]">
-          <h3 className="text-white font-bold mb-4 flex items-center gap-2">
-            <CheckCircle className="text-success" size={18} /> {t('admin_monthly_closing.system_log')}
-          </h3>
-          <div className="flex-1 bg-black/50 rounded-xl p-4 overflow-y-auto font-mono text-xs text-slate-300 space-y-2">
-            {log.length === 0 ? (
-              <span className="text-slate-600">{t('admin_monthly_closing.awaiting')}</span>
-            ) : (
-              log.map((entry, i) => (
-                <div key={i} className="flex gap-2">
-                  <span className="text-slate-500">[{new Date().toLocaleTimeString()}]</span>
-                  <span className={entry.includes('success') ? 'text-success' : 'text-slate-300'}>{entry}</span>
-                </div>
-              ))
-            )}
+        <div className="grid md:grid-cols-2 gap-4 text-sm text-slate-600 dark:text-slate-300">
+          <div className="flex items-start gap-3 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl">
+            <AlertTriangle className="text-amber-500 shrink-0 mt-0.5" size={18} />
+            <p>{t('admin_monthly_closing.penalty_info')}</p>
           </div>
+          <div className="flex items-start gap-3 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl">
+            <CalendarCheck className="text-blue-500 shrink-0 mt-0.5" size={18} />
+            <p>{t('admin_monthly_closing.interest_warning')}</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white dark:bg-slate-800 rounded-3xl shadow-premium border border-[#E5E7EB] dark:border-slate-700 overflow-hidden">
+        <div className="p-6 flex flex-wrap justify-between items-center gap-3">
+          <h3 className="font-bold text-slate-900 dark:text-white">{t('admin_monthly_closing.history')}</h3>
+          <Link to="/ledger" className="text-sm font-medium text-primary hover:underline">{t('admin_monthly_closing.see_ledger')}</Link>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 dark:bg-slate-900/50 text-slate-500">
+              <tr>
+                {['col_month', 'col_fined', 'col_fines', 'col_interest', 'log_total_deposits'].map(key => (
+                  <th key={key} className="px-6 py-3 font-medium whitespace-nowrap">{t(`admin_monthly_closing.${key}`)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-700 text-slate-700 dark:text-slate-200">
+              {loading ? (
+                <tr><td colSpan={5} className="px-6 py-4"><Skeleton className="h-6 w-full" /></td></tr>
+              ) : closings.length === 0 ? (
+                <tr><td colSpan={5} className="px-6 py-10 text-center text-slate-500">{t(failed ? 'admin_monthly_closing.load_error' : 'admin_monthly_closing.none_yet')}</td></tr>
+              ) : closings.map(c => (
+                <tr key={c._id}>
+                  <td className="px-6 py-4 font-bold whitespace-nowrap">{monthName(c)}</td>
+                  <td className="px-6 py-4">{c.penaltiesApplied || 0}</td>
+                  <td className="px-6 py-4">{taka(c.penaltyTotal)}</td>
+                  <td className="px-6 py-4">{taka(c.interestTotal)}</td>
+                  <td className="px-6 py-4">{taka(c.totalDeposits)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

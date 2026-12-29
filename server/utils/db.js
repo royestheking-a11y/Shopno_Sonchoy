@@ -11,9 +11,11 @@ class HttpError extends Error {
 // The frontend reads `error` on some screens and `message` on others, so send both.
 const sendError = (res, err) => {
   const badInput = err.name === 'ValidationError' || err.name === 'CastError';
-  const status = err.status || (badInput ? 400 : 500);
+  const duplicate = err.code === 11000;
+  const status = err.status || (badInput || duplicate ? 400 : 500);
   if (status === 500) console.error(err);
-  res.status(status).json({ error: err.message, message: err.message });
+  const message = duplicate ? 'This already exists' : err.message;
+  res.status(status).json({ error: message, message });
 };
 
 /**

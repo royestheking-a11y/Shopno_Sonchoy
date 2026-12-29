@@ -13,4 +13,6 @@ const depositSchema = new mongoose.Schema({
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 });
 
+depositSchema.index({ userId: 1, forMonth: -1 });
+
 module.exports = mongoose.model('Deposit', depositSchema);

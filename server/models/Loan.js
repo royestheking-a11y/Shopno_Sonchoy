@@ -15,4 +15,6 @@ const loanSchema = new mongoose.Schema({
   approvalDate: { type: Date }
 }, { timestamps: true });
 
+loanSchema.index({ userId: 1, status: 1 });
+
 module.exports = mongoose.model('Loan', loanSchema);

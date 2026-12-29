@@ -36,6 +36,9 @@ mongoose.connect(process.env.MONGODB_URI)
     await Transaction.deleteMany({});
     await Broadcast.deleteMany({});
     
+    // Automatic closing starts again from the current month, so nobody is fined for cleared months
+    await require('./models/Setting').updateMany({}, { $unset: { autoClosingFrom: '' } });
+
     // Reset MasterWallet
     await MasterWallet.deleteMany({});
     const newWallet = new MasterWallet({ balance: 0, profit: 0 });

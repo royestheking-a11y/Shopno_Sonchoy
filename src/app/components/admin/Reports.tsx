@@ -13,7 +13,7 @@ import {
   generateCollectionReportPDF, 
   generateLoanReportPDF, 
   generateAuditReportPDF 
-} from '../../../utils/reportGenerators';
+} from '../../../utils/pdf';
 import { Skeleton } from '../ui/skeleton';
 import { useSocket } from '../../../context/SocketContext';
 
@@ -72,7 +72,7 @@ export function Reports() {
     try {
       setIsDownloading('member');
       const res = await api.get('/users');
-      generateMemberReportPDF(res.data);
+      await generateMemberReportPDF(res.data);
     } catch (err) {
       console.error('Error downloading member report', err);
     } finally {
@@ -84,7 +84,7 @@ export function Reports() {
     try {
       setIsDownloading('collection');
       const res = await api.get('/deposits');
-      generateCollectionReportPDF(res.data);
+      await generateCollectionReportPDF(res.data);
     } catch (err) {
       console.error('Error downloading collection report', err);
     } finally {
@@ -96,7 +96,7 @@ export function Reports() {
     try {
       setIsDownloading('loan');
       const res = await api.get('/loans');
-      generateLoanReportPDF(res.data);
+      await generateLoanReportPDF(res.data);
     } catch (err) {
       console.error('Error downloading loan report', err);
     } finally {
@@ -108,7 +108,7 @@ export function Reports() {
     try {
       setIsDownloading('audit');
       const res = await api.get('/ledgers');
-      generateAuditReportPDF(res.data);
+      await generateAuditReportPDF(res.data);
     } catch (err) {
       console.error('Error downloading audit report', err);
     } finally {

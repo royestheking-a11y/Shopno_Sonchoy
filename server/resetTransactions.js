@@ -40,6 +40,9 @@ async function resetAllTransactions() {
     const reportResult = await Report.deleteMany({});
     console.log(`Cleared ${reportResult.deletedCount} Report records.`);
 
+    // Automatic closing starts again from the current month, so nobody is fined for cleared months
+    await require('./models/Setting').updateMany({}, { $unset: { autoClosingFrom: '' } });
+
     // 2. Reset Master Wallet to zero
     await MasterWallet.deleteMany({});
     await MasterWallet.create({

@@ -56,7 +56,7 @@
     "welcome_back": "Welcome Back",
     "sign_in_desc": "Please sign in to continue",
     "password_tab": "Password",
-    "biometric_tab": "Biometric",
+    "biometric_tab": "Fingerprint",
     "email_label": "Email Address",
     "password_label": "Password",
     "forgot_password": "Forgot?",
@@ -255,20 +255,19 @@
   },
   "admin_monthly_closing": {
     "title": "Monthly Closing",
-    "subtitle": "Automate end-of-month penalties and interest accruals.",
-    "execute_closing": "Execute Closing",
-    "penalty_warning": "This action will check if members have deposited by the 10th. A 5% penalty will be deducted from members who missed it.",
+    "subtitle": "Late fines and loan interest are added automatically when a month ends.",
+    "auto_on": "Automatic closing is on",
+    "penalty_info": "Members who have not paid a month's deposit by the 10th are fined 5%. Months paid in advance are never fined.",
+    "history": "Closed months",
+    "see_ledger": "See who was fined in the ledger",
+    "col_month": "Month",
+    "col_fined": "Members fined",
+    "col_fines": "Fines",
+    "col_interest": "Loan interest",
+    "none_yet": "No month has been closed yet. The current month closes by itself after it ends.",
+    "load_error": "Could not load the closed months",
     "interest_warning": "Monthly interest (at each loan's own rate) will be added to the balance still owed on every outstanding loan.",
-    "processing": "Processing...",
-    "run_processing": "Run Monthly Processing",
-    "system_log": "System Log",
-    "awaiting": "Awaiting execution...",
-    "log_start": "Starting monthly closing process...",
-    "log_success": "Monthly closing executed successfully by server.",
-    "log_total_deposits": "Total Deposits",
-    "log_total_loans": "Total Loans",
-    "log_profit": "Profit Generated",
-    "log_error": "Error during closing process!"
+    "log_total_deposits": "Total Deposits"
   },
   "admin_broadcasts": {
     "title": "System Broadcasts",
@@ -443,5 +442,21 @@
     "status_repaid": "Repaid",
     "status_rejected": "Rejected",
     "status_pending": "Pending Approval"
+  },
+  "fingerprint": {
+    "title": "Fingerprint login",
+    "off_desc": "Turn it on and confirm your password once. After that, log in with your fingerprint or face.",
+    "on_desc": "On for this device. You can log in with your fingerprint or face.",
+    "unsupported": "This device or browser has no fingerprint or face unlock. Set up a screen lock on the device, then try again.",
+    "enter_password": "Enter your password to turn it on",
+    "continue": "Continue with fingerprint",
+    "waiting": "Waiting for fingerprint...",
+    "turned_on": "Fingerprint login is on",
+    "turned_off": "Fingerprint login is off",
+    "wrong_password": "Wrong password",
+    "cancelled": "Fingerprint setup was cancelled",
+    "failed": "Something went wrong. Please try again.",
+    "login_cancelled": "Fingerprint login was cancelled. Try again or use your password.",
+    "login_not_set_up": "Not set up on this device? Log in with your password, then turn it on in Settings > Security."
   }
 }

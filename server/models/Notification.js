@@ -10,4 +10,6 @@ const notificationSchema = new mongoose.Schema({
   date: { type: Date, default: Date.now }
 });
 
+notificationSchema.index({ userId: 1, date: -1 });
+
 module.exports = mongoose.model('Notification', notificationSchema);

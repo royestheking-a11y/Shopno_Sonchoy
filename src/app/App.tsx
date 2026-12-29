@@ -1,27 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { SocketProvider } from '../context/SocketContext';
 
-import { Login } from './components/Login';
 import { AppLayout } from './components/AppLayout';
-import { Dashboard as AdminDashboard } from './components/Dashboard';
-import { Members } from './components/Members';
-import { DepositApprovals } from './components/admin/DepositApprovals';
-import { LoanApprovals } from './components/admin/LoanApprovals';
-import { Ledger } from './components/admin/Ledger';
-import { MasterWallet } from './components/admin/MasterWallet';
-import { Reports } from './components/admin/Reports';
-import { MemberDashboard } from './components/member/MemberDashboard';
-import { MonthlyClosing } from './components/admin/MonthlyClosing';
-import { RepayLoan } from './components/member/RepayLoan';
-import { DepositFlow } from './components/member/DepositFlow';
-import { LoanRequest } from './components/member/LoanRequest';
-import { LoanHistory } from './components/member/LoanHistory';
-import { MemberWallet } from './components/member/MemberWallet';
-import { DepositHistory } from './components/member/DepositHistory';
-import { MemberRules } from './components/member/MemberRules';
-import { Settings } from './components/Settings';
-import { Broadcasts } from './components/admin/Broadcasts';
+
+// Each page is downloaded when it is opened, so the first load stays small
+const page = (load: () => Promise<any>, name: string) => lazy<React.ComponentType<any>>(() => load().then(m => ({ default: m[name] })));
+
+const Login = page(() => import('./components/Login'), 'Login');
+const AdminDashboard = page(() => import('./components/Dashboard'), 'Dashboard');
+const Members = page(() => import('./components/Members'), 'Members');
+const DepositApprovals = page(() => import('./components/admin/DepositApprovals'), 'DepositApprovals');
+const LoanApprovals = page(() => import('./components/admin/LoanApprovals'), 'LoanApprovals');
+const Ledger = page(() => import('./components/admin/Ledger'), 'Ledger');
+const MasterWallet = page(() => import('./components/admin/MasterWallet'), 'MasterWallet');
+const Reports = page(() => import('./components/admin/Reports'), 'Reports');
+const MemberDashboard = page(() => import('./components/member/MemberDashboard'), 'MemberDashboard');
+const MonthlyClosing = page(() => import('./components/admin/MonthlyClosing'), 'MonthlyClosing');
+const RepayLoan = page(() => import('./components/member/RepayLoan'), 'RepayLoan');
+const DepositFlow = page(() => import('./components/member/DepositFlow'), 'DepositFlow');
+const LoanRequest = page(() => import('./components/member/LoanRequest'), 'LoanRequest');
+const LoanHistory = page(() => import('./components/member/LoanHistory'), 'LoanHistory');
+const MemberWallet = page(() => import('./components/member/MemberWallet'), 'MemberWallet');
+const DepositHistory = page(() => import('./components/member/DepositHistory'), 'DepositHistory');
+const MemberRules = page(() => import('./components/member/MemberRules'), 'MemberRules');
+const Settings = page(() => import('./components/Settings'), 'Settings');
+const Broadcasts = page(() => import('./components/admin/Broadcasts'), 'Broadcasts');
 
 const Placeholder = ({ title }: { title: string }) => (
   <div className="flex flex-col items-center justify-center h-[60vh] text-center">
@@ -66,7 +70,7 @@ export default function App() {
       <BrowserRouter>
         <Toaster position="top-center" richColors />
         <Routes>
-          <Route path="*" element={<Login />} />
+          <Route path="*" element={<Suspense fallback={<div className="min-h-screen bg-slate-50" />}><Login /></Suspense>} />
         </Routes>
       </BrowserRouter>
     );

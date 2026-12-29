@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useState, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { 
   LayoutDashboard, Users, Wallet, 
@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 
 import api from '../../utils/api';
 import { useSocket } from '../../context/SocketContext';
+import { Skeleton } from './ui/skeleton';
 import { subscribeUserToPush } from '../../utils/push';
 import { toast } from 'sonner';
 
@@ -404,7 +405,9 @@ export function AppLayout({ user }: { user: any }) {
         {/* Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
           <div className="max-w-7xl mx-auto">
-            <Outlet />
+            <Suspense fallback={<div className="space-y-6"><Skeleton className="h-8 w-48" /><Skeleton className="h-40 w-full rounded-3xl" /><Skeleton className="h-64 w-full rounded-3xl" /></div>}>
+              <Outlet />
+            </Suspense>
           </div>
         </main>
       </div>

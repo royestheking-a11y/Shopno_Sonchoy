@@ -4,7 +4,7 @@ import { ArrowUpRight, ArrowDownRight, Activity, TrendingUp, Users, DollarSign }
 import { cn } from './Layout';
 import api from '../../utils/api';
 import { useTranslation } from 'react-i18next';
-import { generateDashboardReport } from '../../utils/pdfGenerator';
+import { generateDashboardReport } from '../../utils/pdf';
 import { Skeleton } from './ui/skeleton';
 import { useSocket } from '../../context/SocketContext';
 

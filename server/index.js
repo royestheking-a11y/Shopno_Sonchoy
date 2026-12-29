@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
+const compression = require('compression');
 const http = require('http');
 const { Server } = require('socket.io');
 
@@ -20,6 +21,7 @@ const inappNotificationRoutes = require('./routes/inapp_notifications');
 const transactionRoutes = require('./routes/transactions');
 
 const User = require('./models/User');
+const { scheduleClosings } = require('./utils/monthlyClosing');
 const { verifyToken, verifyAdmin, verifySocket } = require('./middleware/auth');
 
 const app = express();
@@ -46,6 +48,7 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin']
 }));
+app.use(compression());
 app.use(express.json());
 
 // Routes
@@ -124,6 +127,9 @@ const start = () => mongoose.connect(process.env.MONGODB_URI)
 
     server.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
+
+      // Fines and loan interest are added by themselves once a month ends
+      scheduleClosings(io);
       
       // Self-ping system to prevent sleep on Render
       const PING_INTERVAL = 14 * 60 * 1000; // 14 minutes

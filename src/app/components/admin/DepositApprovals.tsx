@@ -3,7 +3,7 @@ import { CheckCircle, XCircle, Search, Filter } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../../../utils/api';
 import { useTranslation } from 'react-i18next';
-import { generateDepositsReport } from '../../../utils/pdfGenerator';
+import { generateDepositsReport } from '../../../utils/pdf';
 import { Skeleton } from '../ui/skeleton';
 import { useSocket } from '../../../context/SocketContext';
 

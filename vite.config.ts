@@ -54,7 +54,9 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}']
+        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        // Large files that are rarely or never needed
+        globIgnores: ['favicon.svg', 'assets/{pdfGenerator,reportGenerators,jspdf,html2canvas,index.es,purify}*']
       }
     }),
   ],

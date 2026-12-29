@@ -13,4 +13,7 @@ const loanRepaymentSchema = new mongoose.Schema({
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 });
 
+loanRepaymentSchema.index({ loanId: 1, status: 1 });
+loanRepaymentSchema.index({ userId: 1 });
+
 module.exports = mongoose.model('LoanRepayment', loanRepaymentSchema);

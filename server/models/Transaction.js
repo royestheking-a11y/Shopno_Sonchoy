@@ -10,4 +10,6 @@ const transactionSchema = new mongoose.Schema({
   date: { type: Date, default: Date.now }
 });
 
+transactionSchema.index({ userId: 1, date: -1 });
+
 module.exports = mongoose.model('Transaction', transactionSchema);
