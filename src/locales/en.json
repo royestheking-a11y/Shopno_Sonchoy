@@ -97,6 +97,17 @@
     "loan_profit": "Loan Profit"
   },
   "admin_members": {
+    "correct_deposit": "Correct Deposit",
+    "correct_current_total": "Total deposits now",
+    "correct_new_total": "Correct total deposits",
+    "correct_reason": "Reason",
+    "correct_will_add": "৳{{amount}} will be added to the member's balance and the master wallet.",
+    "correct_will_remove": "৳{{amount}} will be taken off the member's balance and the master wallet. The latest months are taken back first.",
+    "correct_save": "Save correction",
+    "correct_success": "{{name}}'s total deposits are now ৳{{total}}",
+    "correct_error": "Could not correct the deposit",
+    "correct_load_error": "Could not load deposits",
+    "correct_advance_warning": "A monthly closing ran after the wrong entry, so this member's advance months may be too high. Please check.",
     "title": "Members & Accounts",
     "subtitle": "Manage all organization accounts, access, and security.",
     "export": "Export",
@@ -137,6 +148,7 @@
     "alert_reset_backend": "Password updated successfully!"
   },
   "admin_deposits": {
+    "status_corrected": "corrected",
     "title": "Deposit Approvals",
     "subtitle": "Review and approve member deposits.",
     "search_placeholder": "Search TrxID or Member...",

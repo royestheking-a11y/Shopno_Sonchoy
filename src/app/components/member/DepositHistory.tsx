@@ -55,6 +55,8 @@ export function DepositHistory({ user }: { user: any }) {
     let startD = user?.createdAt ? new Date(user.createdAt) : now;
     
     const validTxns = txns.filter(t => t.forMonth);
+    const isLive = (t: any) => t.status === 'approved' || t.status === 'pending';
+    const liveMonths = new Set(validTxns.filter(isLive).map(t => t.forMonth));
 
     if (validTxns.length > 0) {
       const firstTxn = validTxns[0];
@@ -62,8 +64,9 @@ export function DepositHistory({ user }: { user: any }) {
       const firstTxnDate = new Date(firstY, firstM - 1, 1);
       if (isBefore(firstTxnDate, startD)) startD = firstTxnDate;
       
-      const lastTxn = validTxns[validTxns.length - 1];
-      nextDepositMonthStr = getNextMonthStr(lastTxn.forMonth);
+      // The next deposit goes to the first month that is not paid or pending
+      nextDepositMonthStr = firstTxn.forMonth;
+      while (liveMonths.has(nextDepositMonthStr)) nextDepositMonthStr = getNextMonthStr(nextDepositMonthStr);
     } else {
       nextDepositMonthStr = `${startD.getFullYear()}-${String(startD.getMonth() + 1).padStart(2, '0')}`;
     }
@@ -72,6 +75,12 @@ export function DepositHistory({ user }: { user: any }) {
     const [nextY, nextM] = nextDepositMonthStr.split('-').map(Number);
     const nextDate = new Date(nextY, nextM - 1, 1);
     let endD = addMonths(nextDate, 3);
+    const lastLiveMonth = [...liveMonths].sort().pop();
+    if (lastLiveMonth) {
+      const [lastY, lastM] = lastLiveMonth.split('-').map(Number);
+      const lastDate = new Date(lastY, lastM - 1, 1);
+      if (isBefore(endD, lastDate)) endD = lastDate;
+    }
 
     let start = startOfMonth(startD);
     let end = startOfMonth(endD);
@@ -87,7 +96,8 @@ export function DepositHistory({ user }: { user: any }) {
 
     while (!isBefore(end, curr)) {
       const monthStr = format(curr, 'yyyy-MM');
-      const existingTxn = txns.find(t => t.forMonth === monthStr);
+      const monthTxns = txns.filter(t => t.forMonth === monthStr);
+      const existingTxn = monthTxns.find(isLive) || monthTxns.find(t => t.status === 'rejected');
       
       let status = 'Upcoming';
       let amount = 1000; // default assumption, will take from existing if available

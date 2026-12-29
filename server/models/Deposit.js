@@ -5,7 +5,8 @@ const depositSchema = new mongoose.Schema({
   amount: { type: Number, required: true },
   method: { type: String, required: true },
   reference: { type: String }, // TrxID
-  status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+  // 'corrected' = was approved by mistake and taken back by an admin
+  status: { type: String, enum: ['pending', 'approved', 'rejected', 'corrected'], default: 'pending' },
   forMonth: { type: String }, // Format: YYYY-MM
   date: { type: Date, default: Date.now },
   approvedAt: { type: Date },

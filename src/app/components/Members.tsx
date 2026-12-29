@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Plus, MoreVertical, Filter, Download, Edit, Key, Trash2, X, ShieldCheck, Copy, CheckCircle } from 'lucide-react';
+import { Search, Plus, MoreVertical, Filter, Download, Edit, Key, Trash2, X, ShieldCheck, Copy, CheckCircle, Wrench } from 'lucide-react';
 import { cn } from './Layout';
 import api from '../../utils/api';
 import { useTranslation } from 'react-i18next';
@@ -42,6 +42,7 @@ export function Members() {
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isCredentialsModalOpen, setIsCredentialsModalOpen] = useState(false);
   const [isAddDepositModalOpen, setIsAddDepositModalOpen] = useState(false);
+  const [correction, setCorrection] = useState<{ currentTotal: number, correctTotal: string, reason: string, saving: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   
   const [selectedMember, setSelectedMember] = useState<any>(null);
@@ -114,6 +115,49 @@ export function Members() {
     setDepositDate(new Date().toISOString().split('T')[0]); // Default to today
     setIsAddDepositModalOpen(true);
     setActiveDropdown(null);
+  };
+
+  const handleOpenCorrection = async (member: any) => {
+    setSelectedMember(member);
+    setActiveDropdown(null);
+    try {
+      const { data } = await api.get('/deposits');
+      const total = data
+        .filter((d: any) => d.status === 'approved' && d.userId?._id === member._id)
+        .reduce((sum: number, d: any) => sum + d.amount, 0);
+      setCorrection({ currentTotal: Math.round(total * 100) / 100, correctTotal: '', reason: '', saving: false });
+    } catch (err) {
+      console.error('Failed to load deposits', err);
+      toast.error(t('admin_members.correct_load_error'));
+    }
+  };
+
+  const correctionChange = correction && correction.correctTotal !== ''
+    ? Math.round((Number(correction.correctTotal) - correction.currentTotal) * 100) / 100
+    : 0;
+
+  const handleSaveCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correction || correction.saving || correctionChange === 0) return;
+    setCorrection({ ...correction, saving: true });
+    try {
+      const { data } = await api.post('/deposits/correct', {
+        userId: selectedMember._id,
+        currentTotal: correction.currentTotal,
+        correctTotal: Number(correction.correctTotal),
+        reason: correction.reason
+      });
+      toast.success(t('admin_members.correct_success', { name: selectedMember.name, total: data.correctTotal.toLocaleString() }));
+      if (data.advanceNeedsCheck) toast.warning(t('admin_members.correct_advance_warning'), { duration: 15000 });
+      setCorrection(null);
+      fetchMembers();
+    } catch (err: any) {
+      console.error('Failed to correct deposit', err);
+      toast.error(err.response?.data?.error || t('admin_members.correct_error'));
+      // The total may have changed, so make the admin look at it again.
+      if (err.response?.status === 409) setCorrection(null);
+      else setCorrection({ ...correction, saving: false });
+    }
   };
 
   const generatePassword = () => {
@@ -372,6 +416,9 @@ export function Members() {
                           <button onClick={() => handleOpenAddDeposit(member)} className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors">
                             <Plus size={16} /> Add Deposit
                           </button>
+                          <button onClick={() => handleOpenCorrection(member)} className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors">
+                            <Wrench size={16} /> {t('admin_members.correct_deposit')}
+                          </button>
                           <button onClick={() => handleOpenEdit(member)} className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
                             <Edit size={16} /> {t('admin_members.edit_profile')}
                           </button>
@@ -560,6 +607,38 @@ export function Members() {
           </div>
           <button type="submit" className="w-full mt-6 bg-emerald-500 hover:bg-emerald-600 text-white py-3 rounded-xl font-semibold transition-all shadow-md">Add & Approve Deposit</button>
         </form>
+      </Modal>
+
+      {/* Correct Deposit Modal */}
+      <Modal isOpen={!!correction} onClose={() => setCorrection(null)} title={t('admin_members.correct_deposit')}>
+        {correction && (
+          <form onSubmit={handleSaveCorrection} className="space-y-4">
+            <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-xl flex justify-between items-center gap-4">
+              <div>
+                <p className="font-bold text-slate-900 dark:text-white">{selectedMember?.name}</p>
+                <p className="text-xs text-slate-500">{selectedMember?.memberId} · {selectedMember?.email}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-xs text-slate-500">{t('admin_members.correct_current_total')}</p>
+                <p className="font-bold text-lg text-slate-900 dark:text-white">৳ {correction.currentTotal.toLocaleString()}</p>
+              </div>
+            </div>
+            <div>
+              <label htmlFor="correct-total" className="block text-sm font-medium mb-1.5 text-slate-700 dark:text-slate-300">{t('admin_members.correct_new_total')} (৳)</label>
+              <input id="correct-total" required type="number" min="0" step="0.01" value={correction.correctTotal} onChange={(e) => setCorrection({ ...correction, correctTotal: e.target.value })} className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm outline-none focus:border-primary dark:text-white" />
+            </div>
+            <div>
+              <label htmlFor="correct-reason" className="block text-sm font-medium mb-1.5 text-slate-700 dark:text-slate-300">{t('admin_members.correct_reason')}</label>
+              <input id="correct-reason" required type="text" maxLength={200} value={correction.reason} onChange={(e) => setCorrection({ ...correction, reason: e.target.value })} className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm outline-none focus:border-primary dark:text-white" />
+            </div>
+            {correctionChange !== 0 && (
+              <p className={cn("p-3 rounded-lg text-sm font-medium", correctionChange > 0 ? "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-800 dark:text-emerald-200" : "bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200")}>
+                {t(correctionChange > 0 ? 'admin_members.correct_will_add' : 'admin_members.correct_will_remove', { amount: Math.abs(correctionChange).toLocaleString() })}
+              </p>
+            )}
+            <button type="submit" disabled={correction.saving || correctionChange === 0} className="w-full bg-primary hover:bg-primary-dark text-white py-3 rounded-xl font-semibold transition-all shadow-md disabled:opacity-50">{t('admin_members.correct_save')}</button>
+          </form>
+        )}
       </Modal>
 
     </div>

@@ -3,6 +3,7 @@ const router = express.Router();
 const Deposit = require('../models/Deposit');
 const User = require('../models/User');
 const Ledger = require('../models/Ledger');
+const MonthlyClosing = require('../models/MonthlyClosing');
 const Setting = require('../models/Setting');
 const Notification = require('../models/Notification');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
@@ -26,13 +27,13 @@ const getNextMonthStr = (currentStr) => {
 };
 
 // Split an amount into monthly deposits, filling the member's unpaid months in order.
-// A rejected deposit leaves its month unpaid.
+// A rejected or corrected deposit leaves its month unpaid.
 const splitIntoMonths = async (userId, amount, firstMonth, session) => {
   const setting = await Setting.findOne().session(session);
   const monthlyLimit = setting?.monthlyDepositAmount || 1000;
 
   const previous = await Deposit.find({ userId, forMonth: { $exists: true, $ne: null } }).sort({ forMonth: 1 }).session(session);
-  const taken = new Set(previous.filter(d => d.status !== 'rejected').map(d => d.forMonth));
+  const taken = new Set(previous.filter(d => ['pending', 'approved'].includes(d.status)).map(d => d.forMonth));
 
   const parts = [];
   let month = previous[0]?.forMonth || firstMonth;
@@ -281,6 +282,97 @@ router.post('/admin-bypass', verifyToken, verifyAdmin, async (req, res) => {
     });
 
     res.status(201).json(savedDeposits);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Correct a member's total deposits after a wrong entry.
+// Too high: the latest months are taken back. Too low: the missing amount is added.
+router.post('/correct', verifyToken, verifyAdmin, async (req, res) => {
+  try {
+    const { userId, currentTotal } = req.body;
+    if (typeof req.body.correctTotal !== 'number') throw new HttpError(400, 'Correct total is required');
+    const correctTotal = req.body.correctTotal === 0 ? 0 : parseAmount(req.body.correctTotal);
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+    if (!reason) throw new HttpError(400, 'A reason is required');
+    if (!userId) throw new HttpError(400, 'User ID is required');
+
+    const result = await inTransaction(async (session) => {
+      const user = await lockUser(userId, session);
+      const approved = await Deposit.find({ userId: user._id, status: 'approved' }).sort({ forMonth: -1, date: -1 }).session(session);
+      const oldTotal = round2(approved.reduce((sum, d) => sum + d.amount, 0));
+      // The admin decided based on the total on their screen, so it must still be right.
+      if (oldTotal !== currentTotal) {
+        throw new HttpError(409, `Total deposits are now ৳${oldTotal}. Please check and try again.`);
+      }
+      const change = round2(correctTotal - oldTotal);
+      if (change === 0) throw new HttpError(400, 'The total is already correct');
+
+      let referenceId;
+      let advanceNeedsCheck = false;
+      if (change > 0) {
+        const parts = await splitIntoMonths(user._id, change, toMonthStr(user.createdAt || new Date()), session);
+        const added = await Deposit.insertMany(parts.map(part => ({
+          ...part,
+          userId: user._id,
+          method: 'correction',
+          reference: reason,
+          status: 'approved',
+          approvedAt: new Date(),
+          approvedBy: req.user.id
+        })), { session });
+        referenceId = added[0]._id;
+      } else {
+        let excess = -change;
+        const changed = [];
+        for (const deposit of approved) {
+          if (excess <= 0) break;
+          const cut = Math.min(excess, deposit.amount);
+          if (cut === deposit.amount) deposit.status = 'corrected';
+          else deposit.amount = round2(deposit.amount - cut);
+          excess = round2(excess - cut);
+          await deposit.save({ session });
+          changed.push(deposit);
+        }
+        referenceId = changed[0]._id;
+
+        // A closing run after the wrong entry may have given advance months for it.
+        const firstEntry = new Date(Math.min(...changed.map(d => d.approvedAt || d.date)));
+        advanceNeedsCheck = user.advanceMonths > 0
+          && Boolean(await MonthlyClosing.exists({ executedAt: { $gte: firstEntry } }).session(session));
+      }
+
+      user.balance = round2(user.balance + change);
+      await user.save({ session });
+      await moveCash(change, req.user.id, session);
+
+      const accounts = ['User Wallet / External', 'Master Wallet'];
+      const [debitAccount, creditAccount] = change > 0 ? accounts : accounts.reverse();
+      const admin = await User.findById(req.user.id).session(session);
+      await new Ledger({
+        type: 'deposit_correction',
+        description: `Deposit total of User ${user.memberId || user.name} corrected from ৳${oldTotal} to ৳${correctTotal} by ${admin?.name || 'admin'}: ${reason}`,
+        debitAccount,
+        debitAmount: Math.abs(change),
+        creditAccount,
+        creditAmount: Math.abs(change),
+        referenceId
+      }).save({ session });
+
+      return { oldTotal, correctTotal, change, balance: user.balance, advanceNeedsCheck };
+    });
+
+    const io = req.app.get('io');
+    if (io) io.emit('data_updated');
+    await sendInAppNotification(io, {
+      userId,
+      title: 'Deposit Corrected',
+      message: `Your total deposits were corrected from ৳${result.oldTotal.toLocaleString()} to ৳${result.correctTotal.toLocaleString()}. Reason: ${reason}`,
+      type: 'info'
+    });
+
+    res.json(result);
   } catch (err) {
     sendError(res, err);
   }

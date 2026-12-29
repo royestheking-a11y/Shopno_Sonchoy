@@ -260,3 +260,58 @@ test('approvals create private notifications', async () => {
   assert.equal(await Notification.countDocuments({ forAdmin: true }), 1);
   assert.equal(await Notification.countDocuments({ userId: member._id }), 1);
 });
+
+// ---------- Deposit correction ----------
+
+const addDeposit = (user, amount) => call(admin, 'POST', '/deposits/admin-bypass', { userId: user._id, amount });
+const correct = (user, currentTotal, correctTotal, as = admin, reason = 'Wrong entry') =>
+  call(as, 'POST', '/deposits/correct', { userId: user._id, currentTotal, correctTotal, reason });
+const total = async (user) => (await Deposit.find({ userId: user._id, status: 'approved' })).reduce((s, d) => s + d.amount, 0);
+
+test('two swapped entries can be corrected', async () => {
+  await addDeposit(member, 17000);
+  await addDeposit(other, 7000);
+  assert.equal((await correct(member, 17000, 7000)).status, 200);
+  assert.equal((await correct(other, 7000, 17000)).status, 200);
+
+  assert.deepEqual([(await fresh(member)).balance, await total(member)], [7000, 7000]);
+  assert.deepEqual([(await fresh(other)).balance, await total(other)], [17000, 17000]);
+  assert.equal(await cash(), 24000);
+  const months = (await Deposit.find({ userId: other._id, status: 'approved' })).map(d => d.forMonth);
+  assert.equal(new Set(months).size, 17);
+  const log = await Ledger.find({ type: 'deposit_correction' });
+  assert.equal(log.length, 2);
+  assert.match(log[0].description, /from ৳17000 to ৳7000 by admin: Wrong entry/);
+
+  // The next deposit continues after the 7 months that remain.
+  const next = (await addDeposit(member, 1000)).body[0].forMonth;
+  const kept = (await Deposit.find({ userId: member._id, status: 'approved' })).map(d => d.forMonth).sort();
+  assert.equal(kept.length, 8);
+  assert.equal(kept.at(-1), next);
+});
+
+test('a correction can cut part of a month, or go to zero', async () => {
+  await addDeposit(member, 2000);
+  await correct(member, 2000, 1400);
+  assert.deepEqual([(await fresh(member)).balance, await total(member), await cash()], [1400, 1400, 1400]);
+  await correct(member, 1400, 0);
+  assert.deepEqual([(await fresh(member)).balance, await total(member), await cash()], [0, 0, 0]);
+});
+
+test('corrections are admin only, checked, and applied once', async () => {
+  await addDeposit(member, 3000);
+  assert.equal((await correct(member, 3000, 9000, member)).status, 403);
+  assert.equal((await correct(member, 3000, 1000, admin, ' ')).status, 400);
+  for (const bad of [-1, null, '', 'x']) assert.equal((await correct(member, 3000, bad)).status, 400);
+  assert.equal((await correct(member, 2000, 1000)).status, 409);
+  const results = await Promise.all([correct(member, 3000, 1000), correct(member, 3000, 1000)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.deepEqual([(await fresh(member)).balance, await cash()], [1000, 1000]);
+});
+
+test('a correction warns when a closing already counted the wrong entry', async () => {
+  await addDeposit(member, 3000);
+  const now = new Date();
+  await call(admin, 'POST', '/monthlyclosings', { month: now.getMonth() + 1, year: now.getFullYear() });
+  assert.equal((await correct(member, 3000, 1000)).body.advanceNeedsCheck, true);
+});

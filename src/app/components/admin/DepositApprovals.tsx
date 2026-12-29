@@ -179,7 +179,7 @@ export function DepositApprovals() {
                       txn.status === 'rejected' ? 'bg-danger/10 text-danger' :
                       'bg-warning/10 text-warning'
                     }`}>
-                      {txn.status === 'pending' ? t('admin_deposits.status_pending') : txn.status === 'approved' ? t('admin_deposits.status_approved') : t('admin_deposits.status_rejected')}
+                      {txn.status === 'pending' ? t('admin_deposits.status_pending') : txn.status === 'approved' ? t('admin_deposits.status_approved') : txn.status === 'corrected' ? t('admin_deposits.status_corrected') : t('admin_deposits.status_rejected')}
                     </span>
                   </td>
                   <td className="px-6 py-4 text-right">
