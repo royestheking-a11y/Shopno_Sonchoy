@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle, XCircle, Search, Eye } from 'lucide-react';
+import { toast } from 'sonner';
 import api from '../../../utils/api';
 import { useTranslation } from 'react-i18next';
 import { Skeleton } from '../ui/skeleton';
@@ -48,8 +49,9 @@ export function LoanApprovals() {
       await api.put(`/loans/${id}/status`, { status: 'approved', interestRate });
       setApprovalModal(null);
       fetchLoans();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to approve loan', err);
+      toast.error(err.response?.data?.error || 'Request failed. Please try again.');
     }
   };
 
@@ -57,8 +59,9 @@ export function LoanApprovals() {
     try {
       await api.put(`/loans/${id}/status`, { status: 'rejected' });
       fetchLoans();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to reject loan', err);
+      toast.error(err.response?.data?.error || 'Request failed. Please try again.');
     }
   };
 
@@ -66,8 +69,9 @@ export function LoanApprovals() {
     try {
       await api.put(`/loans/repayments/${id}/status`, { status: 'approved' });
       fetchRepayments();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to approve repayment', err);
+      toast.error(err.response?.data?.error || 'Request failed. Please try again.');
     }
   };
 
@@ -75,8 +79,9 @@ export function LoanApprovals() {
     try {
       await api.put(`/loans/repayments/${id}/status`, { status: 'rejected' });
       fetchRepayments();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to reject repayment', err);
+      toast.error(err.response?.data?.error || 'Request failed. Please try again.');
     }
   };
 

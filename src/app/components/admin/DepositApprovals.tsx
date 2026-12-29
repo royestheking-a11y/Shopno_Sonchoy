@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle, XCircle, Search, Filter } from 'lucide-react';
+import { toast } from 'sonner';
 import api from '../../../utils/api';
 import { useTranslation } from 'react-i18next';
 import { generateDepositsReport } from '../../../utils/pdfGenerator';
@@ -35,8 +36,9 @@ export function DepositApprovals() {
     try {
       await api.put(`/deposits/${id}/status`, { status: 'approved' });
       fetchTransactions();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to approve transaction', err);
+      toast.error(err.response?.data?.error || 'Request failed. Please try again.');
     }
   };
 
@@ -44,8 +46,9 @@ export function DepositApprovals() {
     try {
       await api.put(`/deposits/${id}/status`, { status: 'rejected' });
       fetchTransactions();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to reject transaction', err);
+      toast.error(err.response?.data?.error || 'Request failed. Please try again.');
     }
   };
 

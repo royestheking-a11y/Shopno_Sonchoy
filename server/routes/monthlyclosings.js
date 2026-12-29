@@ -2,12 +2,15 @@ const express = require('express');
 const router = express.Router();
 const MonthlyClosing = require('../models/MonthlyClosing');
 const User = require('../models/User');
-const MasterWallet = require('../models/MasterWallet');
 const Ledger = require('../models/Ledger');
 const Setting = require('../models/Setting');
 const Deposit = require('../models/Deposit');
 const Loan = require('../models/Loan');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
+const { HttpError, sendError, inTransaction, round2 } = require('../utils/db');
+const { loanStatuses, syncUserLoanBalance } = require('../utils/money');
+
+const PENALTY_RATE = 0.05;
 
 router.get('/', verifyToken, verifyAdmin, async (req, res) => {
   try {
@@ -21,106 +24,96 @@ router.get('/', verifyToken, verifyAdmin, async (req, res) => {
 router.post('/', verifyToken, verifyAdmin, async (req, res) => {
   try {
     const { month, year } = req.body;
-    
-    // Check if already closed
-    const existing = await MonthlyClosing.findOne({ month, year });
-    if (existing) return res.status(400).json({ message: 'Month already closed' });
+    if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year)) {
+      throw new HttpError(400, 'A valid month and year are required');
+    }
 
-    const settings = await Setting.findOne() || { globalInterestRate: 5 };
-    
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0, 23, 59, 59, 999);
-    
-    // Calculate aggregate totals for the month
-    const deposits = await Deposit.find({ 
-      status: 'approved',
-      date: { $gte: startDate, $lte: endDate }
-    });
-    
-    const loans = await Loan.find({ status: { $in: ['approved', 'active'] } });
-    
-    const totalDeposits = deposits.reduce((sum, d) => sum + d.amount, 0);
-    const totalLoans = loans.reduce((sum, l) => sum + l.amount, 0);
+    const result = await inTransaction(async (session) => {
+      const existing = await MonthlyClosing.findOne({ month, year }).session(session);
+      if (existing) throw new HttpError(400, 'Month already closed');
 
-    const users = await User.find({ role: 'member' });
-    let totalProfit = 0;
-    let penaltyProfit = 0;
-    let penaltiesApplied = 0;
-    let advancePaymentsProcessed = 0;
-    
-    let masterWallet = await MasterWallet.findOne();
-    if (!masterWallet) masterWallet = new MasterWallet();
+      const settings = await Setting.findOne().session(session);
+      const monthlyInterestRate = (settings?.globalInterestRate ?? 5) / 100 / 12;
+      const expectedDeposit = settings?.monthlyDepositAmount || 1000;
 
-    for (let user of users) {
-      // 1. Advance Payments & Penalties
-      const userDeposits = deposits.filter(d => d.userId.toString() === user._id.toString());
-      const totalDepositedThisMonth = userDeposits.reduce((sum, d) => sum + d.amount, 0);
-      const EXPECTED_DEPOSIT = 1000;
-      
-      if (totalDepositedThisMonth >= EXPECTED_DEPOSIT) {
-        const monthsPaid = Math.floor(totalDepositedThisMonth / EXPECTED_DEPOSIT);
-        if (monthsPaid > 1) {
-          user.advanceMonths = (user.advanceMonths || 0) + (monthsPaid - 1);
-          advancePaymentsProcessed++;
-        }
-      } else {
-        if (user.advanceMonths && user.advanceMonths > 0) {
+      const startDate = new Date(year, month - 1, 1);
+      const endDate = new Date(year, month, 0, 23, 59, 59, 999);
+      const deposits = await Deposit.find({
+        status: 'approved',
+        date: { $gte: startDate, $lte: endDate }
+      }).session(session);
+      const loans = await Loan.find({ status: { $in: ['approved', 'active'] } }).session(session);
+      const users = await User.find({ role: 'member' }).session(session);
+
+      let penaltyProfit = 0;
+      let interestProfit = 0;
+      let penaltiesApplied = 0;
+      let advancePaymentsProcessed = 0;
+
+      // 1. Advance payments & penalties
+      for (const user of users) {
+        const deposited = deposits
+          .filter(d => d.userId.toString() === user._id.toString())
+          .reduce((sum, d) => sum + d.amount, 0);
+
+        if (deposited >= expectedDeposit) {
+          const monthsPaid = Math.floor(deposited / expectedDeposit);
+          if (monthsPaid > 1) {
+            user.advanceMonths = (user.advanceMonths || 0) + (monthsPaid - 1);
+            advancePaymentsProcessed++;
+          }
+        } else if (user.advanceMonths > 0) {
           user.advanceMonths -= 1;
           advancePaymentsProcessed++;
         } else {
-          // Apply 5% Penalty
-          const penaltyAmount = EXPECTED_DEPOSIT * 0.05;
-          user.balance -= penaltyAmount;
+          // No cash moves: the penalty comes out of money already held in the master wallet.
+          const penaltyAmount = round2(expectedDeposit * PENALTY_RATE);
+          user.balance = round2(user.balance - penaltyAmount);
           penaltyProfit += penaltyAmount;
           penaltiesApplied++;
-          
-          masterWallet.balance += penaltyAmount;
 
-          const ledgerEntry = new Ledger({
+          await new Ledger({
             type: 'penalty',
             description: `Monthly missing deposit penalty for User ${user.memberId || user.name}`,
             debitAccount: 'User Wallet',
             debitAmount: penaltyAmount,
-            creditAccount: 'Master Wallet',
+            creditAccount: 'Penalty Income',
             creditAmount: penaltyAmount,
             referenceId: user._id
-          });
-          await ledgerEntry.save();
+          }).save({ session });
         }
+        await user.save({ session });
       }
 
-      // 2. Accrue monthly interest on outstanding loan
-      if (user.loanBalance > 0) {
-        const monthlyInterest = (user.loanBalance * (settings.globalInterestRate / 100)) / 12;
-        user.loanBalance += monthlyInterest;
-        totalProfit += monthlyInterest;
+      // 2. Monthly interest, stored on each loan so that it stays part of what is owed
+      const statuses = await loanStatuses(loans, session);
+      for (const loan of loans) {
+        const interest = round2(statuses.get(loan._id.toString()).outstanding * monthlyInterestRate);
+        if (interest <= 0) continue;
+        loan.accruedInterest = round2((loan.accruedInterest || 0) + interest);
+        interestProfit += interest;
+        await loan.save({ session });
       }
-      
-      await user.save();
-    }
-    
-    totalProfit += penaltyProfit;
-    masterWallet.lastUpdated = new Date();
-    masterWallet.updatedBy = req.user.id;
-    await masterWallet.save();
+      const borrowers = await User.find({ _id: { $in: loans.map(l => l.userId) } }).session(session);
+      for (const borrower of borrowers) await syncUserLoanBalance(borrower._id, session);
 
-    const closing = new MonthlyClosing({
-      month,
-      year,
-      totalDeposits,
-      totalLoans,
-      profit: totalProfit,
-      executedBy: req.user.id
-    });
-    await closing.save();
+      const closing = await new MonthlyClosing({
+        month,
+        year,
+        totalDeposits: deposits.reduce((sum, d) => sum + d.amount, 0),
+        totalLoans: loans.reduce((sum, l) => sum + l.amount, 0),
+        profit: round2(penaltyProfit + interestProfit),
+        executedBy: req.user.id
+      }).save({ session });
 
-    res.json({
-      ...closing.toObject(),
-      penaltiesApplied,
-      advancePaymentsProcessed
+      return { ...closing.toObject(), penaltiesApplied, advancePaymentsProcessed };
     });
+
+    const io = req.app.get('io');
+    if (io) io.emit('data_updated');
+    res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 

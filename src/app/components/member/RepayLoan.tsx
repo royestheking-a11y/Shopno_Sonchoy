@@ -32,17 +32,9 @@ export function RepayLoan({ user }: { user: any }) {
         if (activeLoan) {
           setActiveLoanId(activeLoan._id);
           
-          const approvedRepayments = (repaymentsRes.data || []).filter((r: any) => r.loanId === activeLoan._id && r.status === 'approved');
-          const totalRepaid = approvedRepayments.reduce((sum: number, r: any) => sum + r.amount, 0);
-          
-          const principal = activeLoan.amount;
-          const totalInterest = principal * ((activeLoan.interestRate || 5) / 100);
-          const interestPaid = Math.min(totalRepaid, totalInterest);
-          const principalPaid = totalRepaid - interestPaid;
-          
           setLoanBreakdown({
-            principal: Math.max(0, principal - principalPaid),
-            interest: Math.max(0, totalInterest - interestPaid)
+            principal: activeLoan.principalDue ?? 0,
+            interest: activeLoan.interestDue ?? 0
           });
         }
 
@@ -59,7 +51,7 @@ export function RepayLoan({ user }: { user: any }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const repayAmount = parseInt(amount);
+    const repayAmount = Math.round(parseFloat(amount) * 100) / 100;
     
     if (!repayAmount || repayAmount <= 0) {
       setError(t('member_repay_loan.error_amount'));
@@ -178,6 +170,7 @@ export function RepayLoan({ user }: { user: any }) {
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">{t('member_repay_loan.amount_label')}</label>
               <input
                 type="number"
+                step="0.01"
                 required
                 className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl text-lg font-semibold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all dark:text-white"
                 placeholder={t('member_repay_loan.amount_placeholder')}

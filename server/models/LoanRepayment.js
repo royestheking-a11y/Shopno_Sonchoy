@@ -5,6 +5,8 @@ const loanRepaymentSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   amount: { type: Number, required: true },
   method: { type: String, required: true },
+  reference: { type: String }, // TrxID
+  profitPaid: { type: Number }, // share of amount that covered interest, set on approval
   status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
   date: { type: Date, default: Date.now },
   approvedAt: { type: Date },

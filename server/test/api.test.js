@@ -1,0 +1,262 @@
+// Runs the real API against a throwaway database, which is ERASED.
+const uri = process.env.TEST_MONGODB_URI;
+if (!uri || !/^mongodb:\/\/(127\.0\.0\.1|localhost)[:/]/.test(uri)) {
+  throw new Error('Set TEST_MONGODB_URI to a local MongoDB replica set. Its database will be erased.');
+}
+process.env.JWT_SECRET = 'test-secret';
+// Never send real emails or push messages from tests, even if server/.env has keys.
+for (const name of ['EMAILJS_SERVICE_ID', 'EMAILJS_PUBLIC_KEY', 'EMAILJS_PRIVATE_KEY', 'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY']) {
+  process.env[name] = '';
+}
+
+const { test, before, beforeEach, after } = require('node:test');
+const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+const { server } = require('../index');
+const [User, Loan, LoanRepayment, Deposit, Ledger, MasterWallet, Transaction, Notification] =
+  ['User', 'Loan', 'LoanRepayment', 'Deposit', 'Ledger', 'MasterWallet', 'Transaction', 'Notification'].map(m => require(`../models/${m}`));
+
+console.log = () => {};
+console.error = () => {};
+
+let base, admin, member, other;
+
+const call = async (user, method, path, body) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (user) headers.Authorization = `Bearer ${jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET)}`;
+  const res = await fetch(base + path, { method, headers, body: body && JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+};
+const cash = async () => (await MasterWallet.findOne())?.balance ?? 0;
+const fresh = (user) => User.findById(user._id);
+const newLoan = async (amount = 1000, rate = 5) => {
+  const { body } = await call(member, 'POST', '/loans', { amount });
+  const res = await call(admin, 'PUT', `/loans/${body._id}/status`, { status: 'approved', interestRate: rate });
+  assert.equal(res.status, 200);
+  return res.body;
+};
+
+before(async () => {
+  await mongoose.connect(uri);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+beforeEach(async () => {
+  for (const model of Object.values(mongoose.models)) await model.deleteMany({});
+  const make = (memberId, role) => User.create({ memberId, role, name: memberId, email: `${memberId}@example.com`, password: 'secret1' });
+  [admin, member, other] = [await make('admin', 'admin'), await make('member', 'member'), await make('other', 'member')];
+});
+after(async () => {
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+  server.closeAllConnections();
+  server.close();
+});
+
+// ---------- Security ----------
+
+test('only an admin can create accounts', async () => {
+  const account = { memberId: 'new', name: 'New', email: 'new@example.com', password: 'secret1', role: 'admin' };
+  assert.equal((await call(null, 'POST', '/auth/register', account)).status, 401);
+  assert.equal((await call(member, 'POST', '/auth/register', account)).status, 403);
+  assert.equal((await call(admin, 'POST', '/auth/register', { ...account, role: 'member' })).status, 201);
+});
+
+test('login works and never returns or stores the plain password', async () => {
+  await User.collection.updateOne({ _id: member._id }, { $set: { rawPassword: 'secret1' } });
+  const res = await call(null, 'POST', '/auth/login', { email: 'member@example.com', password: 'secret1' });
+  assert.equal(res.status, 200);
+  assert.ok(res.body.token);
+  assert.equal(res.body.user.name, 'member');
+  const list = await call(admin, 'GET', '/users');
+  for (const user of [res.body.user, ...list.body]) {
+    for (const field of ['password', 'rawPassword', 'passkeys']) assert.ok(!(field in user), field);
+  }
+  await User.deleteRawPasswords();
+  assert.equal(await User.collection.countDocuments({ rawPassword: { $exists: true } }), 0);
+});
+
+test('a member cannot change their role or balance, but can edit their profile', async () => {
+  const res = await call(member, 'PUT', `/users/${member._id}`, { role: 'admin', balance: 9999, passkeys: [], phone: '017' });
+  assert.equal(res.status, 200);
+  const user = await fresh(member);
+  assert.deepEqual([user.role, user.balance, user.phone], ['member', 0, '017']);
+});
+
+test("a member cannot see or edit another member's profile", async () => {
+  assert.equal((await call(member, 'GET', `/users/${other._id}`)).status, 403);
+  assert.equal((await call(member, 'PUT', `/users/${other._id}`, { phone: '1' })).status, 403);
+  assert.equal((await call(member, 'GET', `/users/${member._id}`)).status, 200);
+  assert.equal((await call(admin, 'GET', `/users/${member._id}`)).status, 200);
+});
+
+test('a member cannot approve their own loan or set its rate', async () => {
+  const { body } = await call(member, 'POST', '/loans', { amount: 5000, status: 'approved', interestRate: 0, userId: other._id });
+  assert.deepEqual([body.status, body.interestRate, body.userId], ['pending', 5, member._id.toString()]);
+});
+
+test("repayments must be positive and on the member's own loan", async () => {
+  const loan = await newLoan();
+  await User.updateOne({ _id: member._id }, { balance: 500 });
+  for (const amount of [-100, 0, 'abc', null, { $gt: 0 }]) {
+    assert.equal((await call(member, 'POST', `/loans/${loan._id}/repay`, { amount, method: 'Wallet Balance' })).status, 400);
+  }
+  assert.equal((await call(other, 'POST', `/loans/${loan._id}/repay`, { amount: 100, method: 'Wallet Balance' })).status, 403);
+  assert.equal((await fresh(member)).balance, 500);
+});
+
+test('push and test-email routes are restricted', async () => {
+  assert.equal((await call(null, 'POST', '/notifications/send', {})).status, 401);
+  assert.equal((await call(member, 'POST', '/notifications/send', {})).status, 403);
+  assert.equal((await call(null, 'POST', '/notifications/subscribe', {})).status, 401);
+  assert.equal((await call(null, 'GET', '/test-email')).status, 401);
+});
+
+test('expenses must be positive and members cannot create them', async () => {
+  assert.equal((await call(admin, 'POST', '/masterwallets/withdraw', { amount: -5, reason: 'x' })).status, 400);
+  assert.equal((await call(member, 'POST', '/transactions', { amount: 5, method: 'x', type: 'admin_withdrawal' })).status, 400);
+  assert.equal((await call(admin, 'POST', '/masterwallets/withdraw', { amount: 5, reason: 'x' })).body.balance, -5);
+});
+
+// ---------- Money ----------
+
+test('approving a deposit twice at the same time only counts once', async () => {
+  const { body } = await call(member, 'POST', '/deposits', { amount: 1000, method: 'bKash', reference: 'T1' });
+  const approve = () => call(admin, 'PUT', `/deposits/${body[0]._id}/status`, { status: 'approved' });
+  const results = await Promise.all([approve(), approve(), approve()]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 400, 400]);
+  assert.equal((await fresh(member)).balance, 1000);
+  assert.equal(await cash(), 1000);
+  assert.equal(await Ledger.countDocuments(), 1);
+});
+
+test('approving different deposits at the same time loses nothing', async () => {
+  const { body } = await call(member, 'POST', '/deposits', { amount: 5000, method: 'bKash' });
+  assert.equal(body.length, 5);
+  await MasterWallet.create({ balance: 0 });
+  const results = await Promise.all(body.map(d => call(admin, 'PUT', `/deposits/${d._id}/status`, { status: 'approved' })));
+  assert.deepEqual(results.map(r => r.status), [200, 200, 200, 200, 200]);
+  assert.equal((await fresh(member)).balance, 5000);
+  assert.equal(await cash(), 5000);
+});
+
+test('if one step of an approval fails, nothing is saved', async (t) => {
+  const { body } = await call(member, 'POST', '/deposits', { amount: 1000, method: 'bKash' });
+  const save = t.mock.method(Ledger.prototype, 'save', async () => { throw new Error('ledger down'); });
+  const url = `/deposits/${body[0]._id}/status`;
+  assert.equal((await call(admin, 'PUT', url, { status: 'approved' })).status, 500);
+  assert.equal((await Deposit.findById(body[0]._id)).status, 'pending');
+  assert.equal((await fresh(member)).balance, 0);
+  assert.equal(await cash(), 0);
+  save.mock.restore();
+  assert.equal((await call(admin, 'PUT', url, { status: 'approved' })).status, 200);
+  assert.equal(await cash(), 1000);
+});
+
+test('two simultaneous requests create only one pending request', async () => {
+  for (const path of ['/deposits', '/loans']) {
+    const send = () => call(member, 'POST', path, { amount: 1000, method: 'bKash' });
+    const results = await Promise.all([send(), send()]);
+    assert.deepEqual(results.map(r => r.status).sort(), [201, 400], path);
+  }
+});
+
+test('a rejected deposit does not use up its month', async () => {
+  const first = (await call(member, 'POST', '/deposits', { amount: 3000, method: 'bKash' })).body;
+  const decide = (d, status) => call(admin, 'PUT', `/deposits/${d._id}/status`, { status });
+  await decide(first[0], 'approved');
+  await decide(first[1], 'rejected');
+  await decide(first[2], 'approved');
+  const next = (await call(member, 'POST', '/deposits', { amount: 2000, method: 'bKash' })).body;
+  assert.equal(next[0].forMonth, first[1].forMonth); // the rejected month is offered again
+  assert.ok(next[1].forMonth > first[2].forMonth);
+  assert.equal(new Set([first[0], first[2], ...next].map(d => d.forMonth)).size, 4);
+});
+
+test('admin direct deposit updates balance, cash and ledger', async () => {
+  const res = await call(admin, 'POST', '/deposits/admin-bypass', { userId: member._id, amount: 2500, date: '2026-03-05' });
+  assert.deepEqual(res.body.map(d => [d.forMonth, d.amount]), [['2026-03', 1000], ['2026-04', 1000], ['2026-05', 500]]);
+  assert.equal((await fresh(member)).balance, 2500);
+  assert.equal(await cash(), 2500);
+});
+
+test('loan and bKash repayment: interest first, reference kept, loan closed', async () => {
+  const loan = await newLoan(1000, 5);
+  assert.equal((await fresh(member)).loanBalance, 1050);
+  assert.equal(await cash(), -1000);
+
+  const pay = async (amount) => {
+    const res = await call(member, 'POST', `/loans/${loan._id}/repay`, { amount, method: 'bKash - T9', reference: 'T9' });
+    assert.equal(res.body.reference, 'T9');
+    return call(admin, 'PUT', `/loans/repayments/${res.body._id}/status`, { status: 'approved' });
+  };
+  assert.equal((await pay(300)).body.profitPaid, 50);
+  assert.equal((await fresh(member)).loanBalance, 750);
+  assert.equal((await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 751, method: 'bKash' })).status, 400);
+  assert.equal((await pay(750)).body.profitPaid, 0);
+  assert.equal((await fresh(member)).loanBalance, 0);
+  assert.equal((await Loan.findById(loan._id)).status, 'repaid');
+  assert.equal(await cash(), 50);
+  assert.equal((await call(admin, 'GET', '/loans/system-profit')).body.totalProfit, 50);
+});
+
+test('an admin can approve a loan at 0% interest', async () => {
+  await newLoan(1000, 0);
+  assert.equal((await call(member, 'GET', `/users/${member._id}`)).body.loanBalance, 1000);
+});
+
+test('repaying from the wallet does not add cash to the master wallet', async () => {
+  await call(admin, 'POST', '/deposits/admin-bypass', { userId: member._id, amount: 1000 });
+  const loan = await newLoan(1000, 5);
+  assert.equal(await cash(), 0);
+  const res = await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 600, method: 'Wallet Balance' });
+  assert.equal(res.body.status, 'approved');
+  const user = await fresh(member);
+  assert.deepEqual([user.balance, user.loanBalance, await cash()], [400, 450, 0]);
+});
+
+test('monthly interest stays on the loan, and penalties do not add cash', async () => {
+  const loan = await newLoan(12000, 5); // owes 12,600; 5% a year = 52.50 a month
+  const before = await cash();
+  const close = () => call(admin, 'POST', '/monthlyclosings', { month: 1, year: 2020 });
+  const results = await Promise.all([close(), close()]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 400]);
+  assert.equal(results.find(r => r.status === 200).body.profit, 152.5); // 52.50 + two 50 penalties
+
+  // Opening the profile used to wipe the interest.
+  assert.equal((await call(member, 'GET', `/users/${member._id}`)).body.loanBalance, 12652.5);
+  assert.equal((await fresh(member)).balance, -50);
+  assert.equal(await cash(), before);
+
+  const [shown] = (await call(member, 'GET', '/loans')).body;
+  assert.deepEqual([shown.interestDue, shown.principalDue], [652.5, 12000]);
+  const { body } = await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 12652.5, method: 'bKash' });
+  assert.equal((await call(admin, 'PUT', `/loans/repayments/${body._id}/status`, { status: 'approved' })).body.profitPaid, 652.5);
+  assert.equal((await Loan.findById(loan._id)).status, 'repaid');
+});
+
+test('interest added after older repayments is still collected as interest', async () => {
+  const loan = await newLoan(1000, 5);
+  await LoanRepayment.create({ loanId: loan._id, userId: member._id, amount: 500, method: 'old', status: 'approved' });
+  await Loan.updateOne({ _id: loan._id }, { accruedInterest: 10 });
+  const [shown] = (await call(member, 'GET', '/loans')).body;
+  assert.deepEqual([shown.interestPaid, shown.interestDue, shown.principalDue], [50, 10, 550]);
+});
+
+test('a withdrawal cannot take more than the member has', async () => {
+  const request = async () => (await call(member, 'POST', '/transactions', { amount: 300, method: 'bKash', type: 'withdraw' })).body._id;
+  const id = await request();
+  assert.equal((await call(admin, 'PUT', `/transactions/${id}/status`, { status: 'approved' })).status, 400);
+  assert.equal((await Transaction.findById(id)).status, 'pending');
+  await User.updateOne({ _id: member._id }, { balance: 300 });
+  assert.equal((await call(admin, 'PUT', `/transactions/${id}/status`, { status: 'approved' })).status, 200);
+  assert.deepEqual([(await fresh(member)).balance, await cash()], [0, -300]);
+});
+
+test('approvals create private notifications', async () => {
+  const { body } = await call(member, 'POST', '/deposits', { amount: 500, method: 'bKash' });
+  await call(admin, 'PUT', `/deposits/${body[0]._id}/status`, { status: 'rejected' });
+  assert.equal(await Notification.countDocuments({ forAdmin: true }), 1);
+  assert.equal(await Notification.countDocuments({ userId: member._id }), 1);
+});

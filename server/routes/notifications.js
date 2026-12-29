@@ -2,32 +2,37 @@ const express = require('express');
 const router = express.Router();
 const webpush = require('web-push');
 const Subscription = require('../models/Subscription');
-const User = require('../models/User');
+const { verifyToken, verifyAdmin } = require('../middleware/auth');
 
-// Configure web-push
-// Keys should be loaded from env, we set some fallbacks for safety if missing, 
-// but web-push requires real valid VAPID keys to actually send.
-const publicVapidKey = process.env.VAPID_PUBLIC_KEY || 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBtc3sOE_Z0CUy2q6K5t7Pj1E';
-const privateVapidKey = process.env.VAPID_PRIVATE_KEY || '8X3B8yJ6P47sWl2h3P-1rA8y_m5F0Y5D-2S_3sT5s8o';
+// Push needs a VAPID key pair (run `node generate-keys.js`). Without one it is switched off.
+const publicVapidKey = process.env.VAPID_PUBLIC_KEY;
+const privateVapidKey = process.env.VAPID_PRIVATE_KEY;
+const pushEnabled = Boolean(publicVapidKey && privateVapidKey);
 
-webpush.setVapidDetails(
-  'mailto:admin@shopnosonchoy.com',
-  publicVapidKey,
-  privateVapidKey
-);
+if (pushEnabled) {
+  webpush.setVapidDetails('mailto:admin@shopnosonchoy.com', publicVapidKey, privateVapidKey);
+} else {
+  console.warn('Push notifications are off: VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.');
+}
+
+const requirePush = (req, res, next) => {
+  if (!pushEnabled) return res.status(503).json({ error: 'Push notifications are not configured.' });
+  next();
+};
 
 // Get Public Key (used by frontend to subscribe)
-router.get('/vapidPublicKey', (req, res) => {
+router.get('/vapidPublicKey', requirePush, (req, res) => {
   res.json({ publicKey: publicVapidKey });
 });
 
 // Subscribe Route
-router.post('/subscribe', async (req, res) => {
+router.post('/subscribe', verifyToken, async (req, res) => {
   try {
-    const { subscription, userId } = req.body;
+    const { subscription } = req.body;
+    const userId = req.user.id;
 
-    if (!subscription || !userId) {
-      return res.status(400).json({ error: 'Subscription object and userId are required.' });
+    if (typeof subscription?.endpoint !== 'string') {
+      return res.status(400).json({ error: 'A valid subscription object is required.' });
     }
 
     // Save or update subscription
@@ -44,8 +49,8 @@ router.post('/subscribe', async (req, res) => {
   }
 });
 
-// Send Notification Route (Admin Only ideally, but open for system events)
-router.post('/send', async (req, res) => {
+// Send Notification Route (admin only)
+router.post('/send', verifyToken, verifyAdmin, requirePush, async (req, res) => {
   try {
     const { title, body, userId } = req.body;
     

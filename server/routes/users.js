@@ -1,29 +1,19 @@
 const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
-const Loan = require('../models/Loan');
-const LoanRepayment = require('../models/LoanRepayment');
-const { verifyToken, verifyAdmin } = require('../middleware/auth');
+const { verifyToken } = require('../middleware/auth');
+const { HttpError, sendError, inTransaction } = require('../utils/db');
+const { syncUserLoanBalance } = require('../utils/money');
 
-// Helper to auto-sync loan balance
-async function syncUserLoanBalance(userId) {
-  const activeLoans = await Loan.find({ userId, status: { $in: ['active', 'approved'] } });
-  let totalBalance = 0;
-  for (let l of activeLoans) {
-    const repayments = await LoanRepayment.find({ loanId: l._id, status: 'approved' });
-    const totalRepaid = repayments.reduce((s, r) => s + r.amount, 0);
-    const expected = l.amount + (l.amount * ((l.interestRate || 5) / 100));
-    const remaining = expected - totalRepaid;
-    if (remaining <= 0) {
-      l.status = 'repaid';
-      await l.save();
-    } else {
-      totalBalance += remaining;
-    }
+// The only fields that can be edited here. Role and balances must never be.
+const PROFILE_FIELDS = ['name', 'email', 'phone', 'alternatePhone', 'address', 'nidNumber', 'nomineeName', 'nomineePhone'];
+
+const requireSelfOrAdmin = (req, res, next) => {
+  if (req.user.role !== 'admin' && req.user.id !== req.params.id) {
+    return res.status(403).json({ message: 'Access Denied' });
   }
-  await User.findByIdAndUpdate(userId, { loanBalance: Math.max(0, totalBalance) });
-  return Math.max(0, totalBalance);
-}
+  next();
+};
 
 // Get all users
 router.get('/', verifyToken, async (req, res) => {
@@ -39,48 +29,38 @@ router.get('/', verifyToken, async (req, res) => {
   }
 });
 
-// Get single user
-router.get('/:id', verifyToken, async (req, res) => {
+// Get single user (admin or the user themselves)
+router.get('/:id', verifyToken, requireSelfOrAdmin, async (req, res) => {
   try {
-    await syncUserLoanBalance(req.params.id);
-    const user = await User.findById(req.params.id, '-password');
-    if (!user) return res.status(404).json({ message: 'User not found' });
-    res.json(user);
+    res.json(await inTransaction(session => syncUserLoanBalance(req.params.id, session)));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
-// Update user balance/details
-router.put('/:id', verifyToken, async (req, res) => {
+// Update profile details (admin or the user themselves)
+router.put('/:id', verifyToken, requireSelfOrAdmin, async (req, res) => {
   try {
-    // Only allow admin or the user themselves to update
-    if (req.user.role !== 'admin' && req.user.id !== req.params.id) {
-      return res.status(403).json({ message: 'Access Denied' });
+    const updateData = {};
+    for (const field of PROFILE_FIELDS) {
+      if (req.body[field] !== undefined) updateData[field] = req.body[field];
     }
-    
-    // Don't allow password updates through this route
-    const updateData = { ...req.body };
-    delete updateData.password;
-    
-    const user = await User.findByIdAndUpdate(req.params.id, updateData, { new: true, select: '-password' });
+
+    const user = await User.findByIdAndUpdate(req.params.id, { $set: updateData }, { returnDocument: 'after', runValidators: true });
+    if (!user) throw new HttpError(404, 'User not found');
     const io = req.app.get('io');
     if (io) io.emit('data_updated');
     res.json(user);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
 // Change password
-router.put('/:id/password', verifyToken, async (req, res) => {
+router.put('/:id/password', verifyToken, requireSelfOrAdmin, async (req, res) => {
   try {
-    if (req.user.role !== 'admin' && req.user.id !== req.params.id) {
-      return res.status(403).json({ message: 'Access Denied' });
-    }
-    
     const { currentPassword, newPassword } = req.body;
-    if (!newPassword || newPassword.length < 6) {
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
       return res.status(400).json({ message: 'New password must be at least 6 characters' });
     }
 
@@ -88,7 +68,7 @@ router.put('/:id/password', verifyToken, async (req, res) => {
     if (!user) return res.status(404).json({ message: 'User not found' });
     
     if (req.user.id === req.params.id && req.user.role !== 'admin') {
-      const valid = await user.comparePassword(currentPassword);
+      const valid = await user.comparePassword(String(currentPassword || ''));
       if (!valid) return res.status(400).json({ message: 'Invalid current password' });
     }
 

@@ -2,8 +2,10 @@ const express = require('express');
 const router = express.Router();
 const Transaction = require('../models/Transaction');
 const User = require('../models/User');
-const Setting = require('../models/Setting');
+const Ledger = require('../models/Ledger');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
+const { HttpError, sendError, inTransaction, round2, parseAmount, parseDecision } = require('../utils/db');
+const { moveCash } = require('../utils/money');
 
 // Get transactions (Admin gets all, user gets their own)
 router.get('/', verifyToken, async (req, res) => {
@@ -22,7 +24,9 @@ router.get('/', verifyToken, async (req, res) => {
 // Add new transaction
 router.post('/', verifyToken, async (req, res) => {
   try {
-    const { amount, method, type, reference } = req.body;
+    const amount = parseAmount(req.body.amount);
+    const { method, type, reference } = req.body;
+    if (!['deposit', 'withdraw'].includes(type)) throw new HttpError(400, 'Type must be deposit or withdraw');
     const transaction = new Transaction({
       userId: req.user.id,
       amount,
@@ -34,64 +38,52 @@ router.post('/', verifyToken, async (req, res) => {
     await transaction.save();
     res.status(201).json(transaction);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
 // Update transaction status (Admin only)
 router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
   try {
-    const { status } = req.body;
-    const transaction = await Transaction.findById(req.params.id);
-    
-    if (!transaction) return res.status(404).json({ message: 'Transaction not found' });
-    if (transaction.status !== 'pending') return res.status(400).json({ message: 'Transaction already processed' });
+    const status = parseDecision(req.body.status);
 
-    transaction.status = status;
-    await transaction.save();
+    const transaction = await inTransaction(async (session) => {
+      const transaction = await Transaction.findById(req.params.id).session(session);
+      if (!transaction) throw new HttpError(404, 'Transaction not found');
+      if (transaction.status !== 'pending') throw new HttpError(400, 'Transaction already processed');
 
-    // If approved, update user balance and master wallet
-    if (status === 'approved') {
-      const user = await User.findById(transaction.userId);
-      if (transaction.type === 'deposit') {
-        user.balance += transaction.amount;
-        await user.save();
+      transaction.status = status;
+      await transaction.save({ session });
+      if (status === 'rejected') return transaction;
 
-        const MasterWallet = require('../models/MasterWallet');
-        let wallet = await MasterWallet.findOne();
-        if (!wallet) {
-          wallet = new MasterWallet();
-        }
-        wallet.balance += transaction.amount;
-        await wallet.save();
-      } else if (transaction.type === 'withdraw') {
-        user.balance -= transaction.amount;
-        await user.save();
-        
-        const MasterWallet = require('../models/MasterWallet');
-        let wallet = await MasterWallet.findOne();
-        if (wallet) {
-          wallet.balance -= transaction.amount;
-          await wallet.save();
-        }
+      const amount = parseAmount(transaction.amount); // refuse bad amounts saved by older versions
+      const isDeposit = transaction.type === 'deposit';
+      const user = await User.findById(transaction.userId).session(session);
+      if (!user) throw new HttpError(404, 'User not found');
+      if (!isDeposit && user.balance < amount) throw new HttpError(400, 'Insufficient wallet balance');
 
-        const Ledger = require('../models/Ledger');
-        const ledgerEntry = new Ledger({
-          type: 'withdraw',
-          description: `Withdrawal by User ${user.memberId || user.name}`,
-          debitAccount: 'Master Wallet',
-          debitAmount: transaction.amount,
-          creditAccount: 'User Wallet / External',
-          creditAmount: transaction.amount,
-          referenceId: transaction._id
-        });
-        await ledgerEntry.save();
-      }
-    }
+      const change = isDeposit ? amount : -amount;
+      user.balance = round2(user.balance + change);
+      await user.save({ session });
+      await moveCash(change, req.user.id, session);
+
+      const accounts = ['User Wallet / External', 'Master Wallet'];
+      const [debitAccount, creditAccount] = isDeposit ? accounts : accounts.reverse();
+      await new Ledger({
+        type: transaction.type,
+        description: `${isDeposit ? 'Deposit' : 'Withdrawal'} by User ${user.memberId || user.name}`,
+        debitAccount,
+        debitAmount: amount,
+        creditAccount,
+        creditAmount: amount,
+        referenceId: transaction._id
+      }).save({ session });
+      return transaction;
+    });
 
     res.json(transaction);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 

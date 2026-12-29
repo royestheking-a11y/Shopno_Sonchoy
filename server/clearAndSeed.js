@@ -1,10 +1,13 @@
 const mongoose = require('mongoose');
-const bcrypt = require('bcrypt');
 require('dotenv').config();
 
 const User = require('./models/User');
 
-const uri = process.env.MONGODB_URI || "mongodb+srv://sonchoyshopno_db_user:iFT1QLuWc74qR4mV@cluster0.5ekca7f.mongodb.net/shopno_sonchoy?retryWrites=true&w=majority";
+const uri = process.env.MONGODB_URI;
+if (!process.env.ADMIN_PASSWORD) {
+  console.error('Set ADMIN_PASSWORD to the password the admin account should have.');
+  process.exit(1);
+}
 
 async function clearAndSeed() {
   try {
@@ -20,7 +23,7 @@ async function clearAndSeed() {
       name: 'System Admin',
       memberId: 'ADMIN-001',
       email: 'admin@shopno.com',
-      password: 'shopno9965',
+      password: process.env.ADMIN_PASSWORD,
       role: 'admin',
       phone: '+8801700000000',
       balance: 0,
@@ -29,7 +32,7 @@ async function clearAndSeed() {
     });
     
     await admin.save();
-    console.log('Admin user seeded successfully. Email: admin@shopno.com, Password: shopno9965');
+    console.log('Admin user seeded successfully. Email: admin@shopno.com');
 
   } catch (err) {
     console.error('Error in clear and seed script:', err);

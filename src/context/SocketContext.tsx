@@ -23,7 +23,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // We only need the origin for the socket connection
     const socketUrl = new URL(apiUrl).origin;
     
+    const { token } = JSON.parse(localStorage.getItem('shopno_auth') || '{}');
+
     const newSocket = io(socketUrl, {
+      auth: { token },
       transports: ['websocket', 'polling'],
       withCredentials: true,
       autoConnect: true,

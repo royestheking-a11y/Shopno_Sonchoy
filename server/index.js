@@ -19,6 +19,9 @@ const notificationRoutes = require('./routes/notifications');
 const inappNotificationRoutes = require('./routes/inapp_notifications');
 const transactionRoutes = require('./routes/transactions');
 
+const User = require('./models/User');
+const { verifyToken, verifyAdmin, verifySocket } = require('./middleware/auth');
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -67,7 +70,7 @@ app.get('/api/ping', (req, res) => {
 });
 
 // Test email route - for debugging email delivery
-app.get('/api/test-email', async (req, res) => {
+app.get('/api/test-email', verifyToken, verifyAdmin, async (req, res) => {
   const { sendEmail } = require('./utils/emailHelper');
   try {
     console.log('=== EMAIL TEST START ===');
@@ -100,19 +103,25 @@ app.get('/api/test-email', async (req, res) => {
   }
 });
 
-// Socket.io connection logging
+// Only logged-in users get live updates. Rooms keep private notifications private.
+io.use(verifySocket);
 io.on('connection', (socket) => {
+  socket.join(`user:${socket.user.id}`);
+  if (socket.user.role === 'admin') socket.join('admins');
   console.log('New client connected:', socket.id);
   socket.on('disconnect', () => {
     console.log('Client disconnected:', socket.id);
   });
 });
 
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb+srv://sonchoyshopno_db_user:iFT1QLuWc74qR4mV@cluster0.5ekca7f.mongodb.net/shopno_sonchoy?retryWrites=true&w=majority";
-
-mongoose.connect(MONGODB_URI)
-  .then(() => {
+const start = () => mongoose.connect(process.env.MONGODB_URI)
+  .then(async () => {
     console.log('Connected to MongoDB');
+
+    // Older versions stored a plain-text copy of every password. Remove any that remain.
+    const { modifiedCount } = await User.deleteRawPasswords();
+    if (modifiedCount) console.log(`Removed plain-text passwords from ${modifiedCount} users`);
+
     server.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
       
@@ -137,3 +146,14 @@ mongoose.connect(MONGODB_URI)
   .catch((error) => {
     console.error('MongoDB connection error:', error);
   });
+
+if (require.main === module) {
+  const missing = ['MONGODB_URI', 'JWT_SECRET'].filter(name => !process.env[name]);
+  if (missing.length) {
+    console.error(`Missing required environment variables: ${missing.join(', ')}`);
+    process.exit(1);
+  }
+  start();
+}
+
+module.exports = { app, server };

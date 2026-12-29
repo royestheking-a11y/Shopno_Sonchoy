@@ -3,59 +3,64 @@ const router = express.Router();
 const Loan = require('../models/Loan');
 const LoanRepayment = require('../models/LoanRepayment');
 const User = require('../models/User');
-const MasterWallet = require('../models/MasterWallet');
 const Ledger = require('../models/Ledger');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
 const { sendEmail } = require('../utils/emailHelper');
+const { HttpError, sendError, inTransaction, round2, parseAmount, parseDecision } = require('../utils/db');
+const { loanStatus, loanStatuses, syncUserLoanBalance, lockUser, moveCash } = require('../utils/money');
 
 /**
- * Profit-First Repayment Allocator
- * -----------------------------------
- * Given a loan and the total amount already repaid, calculates how much
- * of a new payment goes to PROFIT (interest) first, then PRINCIPAL.
- *
- * Example:
- *   Loan = 10,000 BDT @ 5% → Total owed = 10,500 BDT
- *   Interest portion = 500 BDT (must be cleared FIRST)
- *   If user pays 3,000 BDT:
- *     → 500 BDT clears the profit
- *     → 2,500 BDT reduces principal
- *
- * @param {Object} loan        - Loan document (amount, interestRate)
- * @param {number} totalRepaid - Sum of all previously approved repayments for this loan
- * @param {number} payment     - Current payment being applied
- * @returns {{ profitPaid: number, principalPaid: number }}
+ * Apply a repayment to a loan (inside a transaction): interest is cleared first, then principal.
+ * Records the split on the repayment and in the ledger, and updates the member's loan balance.
  */
-function calcProfitFirst(loan, totalRepaid, payment) {
-  const principal = loan.amount;
-  const interestRate = loan.interestRate || 5;
-  const totalInterest = principal * (interestRate / 100);
+async function applyRepayment(loan, repayment, { source, debitAccount }, session) {
+  const previous = await LoanRepayment.find({ loanId: loan._id, status: 'approved', _id: { $ne: repayment._id } }).session(session);
+  const { outstanding, interestDue } = loanStatus(loan, previous);
+  if (repayment.amount > outstanding) {
+    throw new HttpError(400, `Amount is more than the ৳${outstanding} still owed on this loan`);
+  }
 
-  // How much interest has already been covered by prior payments?
-  const interestAlreadyCovered = Math.min(totalRepaid, totalInterest);
-  const remainingInterest = Math.max(0, totalInterest - interestAlreadyCovered);
+  const profitPaid = Math.min(repayment.amount, interestDue);
+  const principalPaid = round2(repayment.amount - profitPaid);
+  repayment.status = 'approved';
+  repayment.approvedAt = new Date();
+  repayment.profitPaid = profitPaid;
+  await repayment.save({ session });
 
-  // Apply payment: profit first
-  const profitPaid = Math.min(payment, remainingInterest);
-  const principalPaid = payment - profitPaid;
-
-  return { profitPaid, principalPaid };
+  const user = await syncUserLoanBalance(loan.userId, session);
+  const from = `from ${user.memberId || user.name} via ${source}`;
+  if (profitPaid > 0) {
+    await new Ledger({
+      type: 'loan_interest_received',
+      description: `Interest/profit received ${from} (৳${profitPaid} of ৳${repayment.amount} payment)`,
+      debitAccount,
+      debitAmount: profitPaid,
+      creditAccount: 'Master Wallet (Profit)',
+      creditAmount: profitPaid,
+      referenceId: repayment._id
+    }).save({ session });
+  }
+  if (principalPaid > 0) {
+    await new Ledger({
+      type: 'loan_repayment',
+      description: `Principal repayment ${from} (৳${principalPaid} of ৳${repayment.amount} payment)`,
+      debitAccount,
+      debitAmount: principalPaid,
+      creditAccount: 'Master Wallet (Principal)',
+      creditAmount: principalPaid,
+      referenceId: repayment._id
+    }).save({ session });
+  }
+  return user;
 }
 
 // Get system profit stats
 router.get('/system-profit', verifyToken, async (req, res) => {
   try {
     const loans = await Loan.find({ status: { $in: ['active', 'approved', 'repaid'] } });
+    const statuses = await loanStatuses(loans);
     let totalProfit = 0;
-
-    // Sum profit from all loans based on profit-first calculation
-    for (let loan of loans) {
-      const repayments = await LoanRepayment.find({ loanId: loan._id, status: 'approved' });
-      const totalRepaid = repayments.reduce((s, r) => s + r.amount, 0);
-      
-      const { profitPaid } = calcProfitFirst(loan, 0, totalRepaid);
-      totalProfit += profitPaid;
-    }
+    for (const { interestPaid } of statuses.values()) totalProfit += interestPaid;
 
     const activeMembers = await User.countDocuments({ role: 'member', status: 'active' }) || await User.countDocuments({ role: 'member' });
     res.json({ totalProfit, activeMembers });
@@ -72,7 +77,8 @@ router.get('/', verifyToken, async (req, res) => {
       query.userId = req.user.id;
     }
     const loans = await Loan.find(query).populate('userId', 'name memberId email phone').sort({ requestDate: -1 });
-    res.json(loans);
+    const statuses = await loanStatuses(loans);
+    res.json(loans.map(loan => ({ ...loan.toJSON(), ...statuses.get(loan._id.toString()) })));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -81,63 +87,51 @@ router.get('/', verifyToken, async (req, res) => {
 // Request new loan
 router.post('/', verifyToken, async (req, res) => {
   try {
-    const existingPending = await Loan.findOne({ userId: req.user.id, status: 'pending' });
-    if (existingPending) {
-      return res.status(400).json({ error: 'You already have a pending loan request. Please wait for it to be processed.' });
-    }
+    const amount = parseAmount(req.body.amount, 500);
+    const { purpose, method } = req.body;
 
-    if (!req.body.amount || req.body.amount < 500) {
-      return res.status(400).json({ error: 'Minimum loan amount is 500' });
-    }
-
-    const loan = new Loan({
-      userId: req.user.id,
-      ...req.body
+    // Status and interest rate are for the admin to set, so they are never taken from the request.
+    const saved = await inTransaction(async (session) => {
+      const user = await lockUser(req.user.id, session);
+      if (await Loan.exists({ userId: user._id, status: 'pending' }).session(session)) {
+        throw new HttpError(400, 'You already have a pending loan request. Please wait for it to be processed.');
+      }
+      return new Loan({ userId: user._id, amount, purpose, method }).save({ session });
     });
-    const saved = await loan.save();
+
     const io = req.app.get('io');
     if (io) io.emit('data_updated');
     res.status(201).json(saved);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
 // Approve/Reject loan (admin only)
 router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
   try {
-    const loan = await Loan.findById(req.params.id);
-    if (!loan) return res.status(404).json({ message: 'Loan not found' });
-    
-    if (loan.status !== 'pending') {
-      return res.status(400).json({ message: 'Loan already processed' });
+    const status = parseDecision(req.body.status);
+    const { interestRate } = req.body;
+    if (interestRate != null && !(typeof interestRate === 'number' && interestRate >= 0 && interestRate <= 100)) {
+      throw new HttpError(400, 'Interest rate must be between 0 and 100');
     }
 
-    const { status, interestRate } = req.body;
-    loan.status = status;
-    if (interestRate) loan.interestRate = interestRate;
-    
-    if (status === 'approved') {
-      loan.approvalDate = new Date();
-      
-      const user = await User.findById(loan.userId);
-      const activeInterestRate = loan.interestRate !== undefined ? loan.interestRate : 5;
-      const loanWithInterest = loan.amount + (loan.amount * (activeInterestRate / 100));
-      user.loanBalance += loanWithInterest;
-      // We assume loan is transferred outside or to wallet. Usually outside (bKash/Bank). 
-      // User requested withdrawal as a loan.
-      await user.save();
+    const { loan, user } = await inTransaction(async (session) => {
+      const loan = await Loan.findById(req.params.id).session(session);
+      if (!loan) throw new HttpError(404, 'Loan not found');
+      if (loan.status !== 'pending') throw new HttpError(400, 'Loan already processed');
 
-      // Deduct from Master Wallet
-      let masterWallet = await MasterWallet.findOne();
-      if (!masterWallet) masterWallet = new MasterWallet();
-      masterWallet.balance -= loan.amount;
-      masterWallet.lastUpdated = new Date();
-      masterWallet.updatedBy = req.user.id;
-      await masterWallet.save();
+      loan.status = status;
+      if (interestRate != null) loan.interestRate = interestRate;
+      if (status === 'approved') loan.approvalDate = new Date();
+      await loan.save({ session });
+      if (status === 'rejected') return { loan };
 
-      // Ledger Entry
-      const ledgerEntry = new Ledger({
+      // The loan is paid out externally (bKash/bank/cash)
+      const user = await syncUserLoanBalance(loan.userId, session);
+      await moveCash(-loan.amount, req.user.id, session);
+
+      await new Ledger({
         type: 'loan_disbursement',
         description: `Loan disbursed to User ${user.memberId || user.name}`,
         debitAccount: 'Master Wallet',
@@ -145,13 +139,15 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
         creditAccount: 'User Loan Account / External',
         creditAmount: loan.amount,
         referenceId: loan._id
-      });
-      await ledgerEntry.save();
+      }).save({ session });
+      return { loan, user };
+    });
 
+    if (status === 'approved') {
       // Send Email Notification
       try {
         const loanAmountStr = loan.amount.toLocaleString();
-        const interestRateStr = `${loan.interestRate || 5}%`;
+        const interestRateStr = `${loan.interestRate}%`;
         const loanIdStr = loan._id.toString().slice(-5).toUpperCase();
         const currentDateStr = new Date().toLocaleDateString();
         const loanBalanceStr = (user.loanBalance || 0).toLocaleString();
@@ -205,102 +201,58 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
       }
     }
     
-    await loan.save();
     const io = req.app.get('io');
     if (io) io.emit('data_updated');
     res.json(loan);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
-// Repay loan
+// Repay loan (the borrower, or an admin on their behalf)
 router.post('/:id/repay', verifyToken, async (req, res) => {
   try {
-    const loan = await Loan.findById(req.params.id);
-    if (!loan) return res.status(404).json({ message: 'Loan not found' });
+    const amount = parseAmount(req.body.amount);
+    const { method, reference } = req.body;
 
-    const existingPending = await LoanRepayment.findOne({ userId: loan.userId, status: 'pending' });
-    if (existingPending) {
-      return res.status(400).json({ error: 'You already have a pending loan repayment request. Please wait for admin approval before submitting another.' });
-    }
-    
-    const { amount, method, reference } = req.body;
-    
-    const repayment = new LoanRepayment({
-      loanId: loan._id,
-      userId: loan.userId,
-      amount,
-      method,
-      reference,
-      status: method === 'Wallet Balance' ? 'approved' : 'pending'
+    const repayment = await inTransaction(async (session) => {
+      const loan = await Loan.findById(req.params.id).session(session);
+      if (!loan) throw new HttpError(404, 'Loan not found');
+      if (req.user.role !== 'admin' && loan.userId.toString() !== req.user.id) {
+        throw new HttpError(403, 'Access Denied');
+      }
+      if (!['active', 'approved'].includes(loan.status)) {
+        throw new HttpError(400, 'This loan has nothing to repay');
+      }
+
+      const user = await lockUser(loan.userId, session);
+      if (await LoanRepayment.exists({ userId: user._id, status: 'pending' }).session(session)) {
+        throw new HttpError(400, 'You already have a pending loan repayment request. Please wait for admin approval before submitting another.');
+      }
+
+      const repayment = new LoanRepayment({ loanId: loan._id, userId: user._id, amount, method, reference });
+
+      if (method === 'Wallet Balance') {
+        if (user.balance < amount) throw new HttpError(400, 'Insufficient wallet balance');
+        user.balance = round2(user.balance - amount);
+        await user.save({ session });
+        // No cash moves: this money has been in the master wallet since it was deposited.
+        await applyRepayment(loan, repayment, { source: 'Wallet', debitAccount: 'User Wallet' }, session);
+        return repayment;
+      }
+
+      const { outstanding } = (await loanStatuses([loan], session)).get(loan._id.toString());
+      if (amount > outstanding) {
+        throw new HttpError(400, `Amount is more than the ৳${outstanding} still owed on this loan`);
+      }
+      return repayment.save({ session });
     });
-
-    if (method === 'Wallet Balance') {
-        const user = await User.findById(loan.userId);
-        if (user.balance < amount) return res.status(400).json({ message: 'Insufficient wallet balance' });
-
-        // Profit-first allocation
-        const prevRepayments = await LoanRepayment.find({ loanId: loan._id, status: 'approved' });
-        const totalPrevRepaid = prevRepayments.reduce((s, r) => s + r.amount, 0);
-        const { profitPaid, principalPaid } = calcProfitFirst(loan, totalPrevRepaid, amount);
-
-        user.balance -= amount;
-        user.loanBalance = Math.max(0, user.loanBalance - amount);
-        await user.save();
-
-        repayment.approvedAt = new Date();
-        
-        let masterWallet = await MasterWallet.findOne();
-        if (!masterWallet) masterWallet = new MasterWallet();
-        masterWallet.balance += amount;
-        masterWallet.lastUpdated = new Date();
-        await masterWallet.save();
-
-        // Ledger Entry — split into profit and principal for clarity
-        if (profitPaid > 0) {
-          await new Ledger({
-            type: 'loan_interest_received',
-            description: `Interest/profit received from ${user.memberId || user.name} via Wallet (৳${profitPaid} of ৳${amount} payment)`,
-            debitAccount: 'User Wallet',
-            debitAmount: profitPaid,
-            creditAccount: 'Master Wallet (Profit)',
-            creditAmount: profitPaid,
-            referenceId: repayment._id
-          }).save();
-        }
-        if (principalPaid > 0) {
-          await new Ledger({
-            type: 'loan_repayment',
-            description: `Principal repayment from ${user.memberId || user.name} via Wallet (৳${principalPaid} of ৳${amount} payment)`,
-            debitAccount: 'User Wallet',
-            debitAmount: principalPaid,
-            creditAccount: 'Master Wallet (Principal)',
-            creditAmount: principalPaid,
-            referenceId: repayment._id
-          }).save();
-        }
-    }
-    
-    await repayment.save();
-    
-    // Check if fully repaid
-    if (repayment.status === 'approved') {
-        const repayments = await LoanRepayment.find({ loanId: loan._id, status: 'approved' });
-        const totalRepaid = repayments.reduce((sum, r) => sum + r.amount, 0);
-        const expectedRepayment = loan.amount + (loan.amount * (loan.interestRate / 100));
-        
-        if (totalRepaid >= expectedRepayment) {
-          loan.status = 'repaid';
-          await loan.save();
-        }
-    }
 
     const io = req.app.get('io');
     if (io) io.emit('data_updated');
     res.json(repayment);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
@@ -321,78 +273,30 @@ router.get('/repayments', verifyToken, async (req, res) => {
 // Approve/Reject loan repayment (admin)
 router.put('/repayments/:id/status', verifyToken, verifyAdmin, async (req, res) => {
     try {
-        const repayment = await LoanRepayment.findById(req.params.id);
-        if (!repayment) return res.status(404).json({ message: 'Repayment not found' });
-        if (repayment.status !== 'pending') return res.status(400).json({ message: 'Already processed' });
+        const status = parseDecision(req.body.status);
 
-        const { status } = req.body;
-        repayment.status = status;
-        
-        if (status === 'approved') {
-            repayment.approvedAt = new Date();
+        const { repayment, user } = await inTransaction(async (session) => {
+            const repayment = await LoanRepayment.findById(req.params.id).session(session);
+            if (!repayment) throw new HttpError(404, 'Repayment not found');
+            if (repayment.status !== 'pending') throw new HttpError(400, 'Already processed');
+
+            if (status === 'rejected') {
+                repayment.status = status;
+                await repayment.save({ session });
+                return { repayment };
+            }
+
+            parseAmount(repayment.amount); // refuse bad amounts saved by older versions
+            const loan = await Loan.findById(repayment.loanId).session(session);
+            if (!loan) throw new HttpError(404, 'Loan not found');
+
             repayment.approvedBy = req.user.id;
-            
-            const user = await User.findById(repayment.userId);
-            const loan = await Loan.findById(repayment.loanId);
+            const user = await applyRepayment(loan, repayment, { source: repayment.method, debitAccount: 'External / Bank' }, session);
+            await moveCash(repayment.amount, req.user.id, session);
+            return { repayment, user };
+        });
 
-            // --- Profit-first repayment allocation ---
-            // Fetch all PREVIOUSLY approved repayments (excluding the current one being approved)
-            const prevRepayments = await LoanRepayment.find({
-              loanId: loan._id,
-              status: 'approved',
-              _id: { $ne: repayment._id }
-            });
-            const totalPrevRepaid = prevRepayments.reduce((s, r) => s + r.amount, 0);
-            const { profitPaid, principalPaid } = calcProfitFirst(loan, totalPrevRepaid, repayment.amount);
-            console.log(`[Profit-First] Loan ${loan._id}: payment=৳${repayment.amount}, profitPaid=৳${profitPaid}, principalPaid=৳${principalPaid}`);
-
-            // Update user loan balance
-            user.loanBalance = Math.max(0, user.loanBalance - repayment.amount);
-            await user.save();
-
-            // Update master wallet
-            let masterWallet = await MasterWallet.findOne();
-            if (!masterWallet) masterWallet = new MasterWallet();
-            masterWallet.balance += repayment.amount;
-            masterWallet.lastUpdated = new Date();
-            masterWallet.updatedBy = req.user.id;
-            await masterWallet.save();
-
-            // Split ledger entries: profit portion + principal portion
-            if (profitPaid > 0) {
-              await new Ledger({
-                type: 'loan_interest_received',
-                description: `Interest/profit received from ${user.memberId || user.name} via ${repayment.method} (৳${profitPaid} of ৳${repayment.amount})`,
-                debitAccount: 'External / Bank',
-                debitAmount: profitPaid,
-                creditAccount: 'Master Wallet (Profit)',
-                creditAmount: profitPaid,
-                referenceId: repayment._id
-              }).save();
-            }
-            if (principalPaid > 0) {
-              await new Ledger({
-                type: 'loan_repayment',
-                description: `Principal repayment from ${user.memberId || user.name} via ${repayment.method} (৳${principalPaid} of ৳${repayment.amount})`,
-                debitAccount: 'External / Bank',
-                debitAmount: principalPaid,
-                creditAccount: 'Master Wallet (Principal)',
-                creditAmount: principalPaid,
-                referenceId: repayment._id
-              }).save();
-            }
-
-            await repayment.save();
-
-            // Check if fully repaid
-            const allRepayments = await LoanRepayment.find({ loanId: loan._id, status: 'approved' });
-            const totalRepaid = allRepayments.reduce((sum, r) => sum + r.amount, 0);
-            const expectedRepayment = loan.amount + (loan.amount * ((loan.interestRate || 5) / 100));
-            if (totalRepaid >= expectedRepayment) {
-                loan.status = 'repaid';
-                await loan.save();
-            }
-
+        if (status === 'approved') {
             // Send Email Notification
             try {
               const repayAmountStr = repayment.amount.toLocaleString();
@@ -440,14 +344,12 @@ router.put('/repayments/:id/status', verifyToken, verifyAdmin, async (req, res) 
             } catch (emailErr) {
               console.error('Failed to send loan repayment approval email:', emailErr.message);
             }
-        } else {
-            await repayment.save();
         }
         const io = req.app.get('io');
         if (io) io.emit('data_updated');
         res.json(repayment);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendError(res, err);
     }
 });
 

@@ -7,7 +7,6 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true },
   password: { type: String, required: true },
-  rawPassword: { type: String },
   phone: { type: String },
   alternatePhone: { type: String },
   address: { type: String },
@@ -28,9 +27,20 @@ const userSchema = new mongoose.Schema({
 
 userSchema.pre('save', async function() {
   if (!this.isModified('password')) return;
-  this.rawPassword = this.password;
   this.password = await bcrypt.hash(this.password, 10);
 });
+
+// Never send these to a browser. rawPassword is a plain-text copy older versions stored.
+const PRIVATE_FIELDS = ['password', 'rawPassword', 'currentChallenge', 'passkeys'];
+const hidePrivateFields = (doc, ret) => {
+  for (const field of PRIVATE_FIELDS) delete ret[field];
+  return ret;
+};
+userSchema.set('toJSON', { transform: hidePrivateFields });
+
+userSchema.statics.deleteRawPasswords = function() {
+  return this.collection.updateMany({ rawPassword: { $exists: true } }, { $unset: { rawPassword: '' } });
+};
 
 userSchema.methods.comparePassword = async function(candidatePassword) {
   return bcrypt.compare(candidatePassword, this.password);

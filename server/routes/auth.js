@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
-const bcrypt = require('bcrypt');
+const { verifyToken, verifyAdmin } = require('../middleware/auth');
 
 router.post('/login', async (req, res) => {
   try {
@@ -42,19 +42,16 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ message: 'Invalid credentials. Please check your password.' });
     }
 
-    const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET || 'secret_key', { expiresIn: '1d' });
+    const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '1d' });
     
-    // Return user info excluding password
-    const userObj = user.toObject();
-    delete userObj.password;
-
-    res.json({ token, user: userObj });
+    res.json({ token, user });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-router.post('/register', async (req, res) => {
+// Create an account (admin only)
+router.post('/register', verifyToken, verifyAdmin, async (req, res) => {
   try {
     let { 
       memberId, name, email, password, role, 

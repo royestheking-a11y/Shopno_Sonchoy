@@ -9,7 +9,7 @@ async function runTests() {
     console.log('1. Logging in as Admin...');
     const adminLogin = await axios.post(`${API_URL}/auth/login`, {
       email: 'admin@shopno.com',
-      password: 'shopno9965'
+      password: process.env.ADMIN_PASSWORD
     });
     const adminToken = adminLogin.data.token;
     console.log('✅ Admin login successful');

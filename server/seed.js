@@ -2,6 +2,11 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const User = require('./models/User');
 
+if (!process.env.ADMIN_PASSWORD) {
+  console.error('Set ADMIN_PASSWORD to the password the admin account should have.');
+  process.exit(1);
+}
+
 const seed = async () => {
   try {
     await mongoose.connect(process.env.MONGODB_URI);
@@ -15,7 +20,7 @@ const seed = async () => {
       role: 'admin',
       name: 'System Admin',
       email: 'admin@shopno.com',
-      password: 'password', // will be hashed by pre-save
+      password: process.env.ADMIN_PASSWORD, // will be hashed by pre-save
       balance: 0,
       loanBalance: 0
     });
@@ -25,7 +30,7 @@ const seed = async () => {
       role: 'member',
       name: 'Rahim Uddin',
       email: 'member@shopno.com',
-      password: 'password',
+      password: process.env.ADMIN_PASSWORD,
       phone: '01711000001',
       balance: 195000,
       loanBalance: 0

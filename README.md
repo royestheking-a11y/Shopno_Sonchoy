@@ -77,6 +77,8 @@ A comprehensive, full-stack Enterprise Financial Management Platform designed fo
      MONGODB_URI=your_mongodb_connection_string
      JWT_SECRET=your_jwt_secret
      ```
+     Both `MONGODB_URI` and `JWT_SECRET` are required: the server will not start without them. The database must be a replica set, which every MongoDB Atlas cluster is.
+   - Optional, for push notifications: `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (create them with `node generate-keys.js`).
    - In the root folder, create a `.env` (optional, for frontend):
      ```env
      VITE_BACKEND_URL=http://localhost:5000
@@ -87,6 +89,11 @@ A comprehensive, full-stack Enterprise Financial Management Platform designed fo
    npm run dev
    ```
    This will start both the backend server and the Vite frontend concurrently.
+
+5. **Run the backend tests** (needs a local MongoDB replica set; the test database is erased):
+   ```bash
+   cd server && TEST_MONGODB_URI="mongodb://127.0.0.1:27017/shopno_test?replicaSet=rs0" npm test
+   ```
 
 ---
 

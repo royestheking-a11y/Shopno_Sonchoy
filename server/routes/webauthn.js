@@ -14,7 +14,7 @@ const auth = async (req, res, next) => {
   try {
     const token = req.headers.authorization?.split(' ')[1];
     if (!token) return res.status(401).json({ message: 'No auth token' });
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret_key');
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
     req.user = await User.findById(decoded.id);
     if (!req.user) return res.status(404).json({ message: 'User not found' });
     next();
@@ -221,11 +221,8 @@ router.post('/verify-authentication', async (req, res) => {
       await user.save();
       await Challenge.findByIdAndDelete(challengeId); // Clean up
 
-      const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET || 'secret_key', { expiresIn: '1d' });
-      const userObj = user.toObject();
-      delete userObj.password;
-
-      return res.json({ verified: true, token, user: userObj });
+      const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '1d' });
+      return res.json({ verified: true, token, user });
     }
 
     res.status(400).json({ error: 'Authentication failed' });
