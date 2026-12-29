@@ -48,6 +48,8 @@ beforeEach(async () => {
   for (const model of Object.values(mongoose.models)) await model.deleteMany({});
   const make = (memberId, role) => User.create({ memberId, role, name: memberId, email: `${memberId}@example.com`, password: 'secret1' });
   [admin, member, other] = [await make('admin', 'admin'), await make('member', 'member'), await make('other', 'member')];
+  // Deposits made today fill months from December 2026 on, whatever today's date is.
+  await User.collection.updateMany({}, { $set: { createdAt: new Date('2026-12-01') } });
 });
 after(async () => {
   await mongoose.connection.dropDatabase();
@@ -135,10 +137,10 @@ test('approving a deposit twice at the same time only counts once', async () => 
 
 test('approving different deposits at the same time loses nothing', async () => {
   const { body } = await call(member, 'POST', '/deposits', { amount: 5000, method: 'bKash' });
-  assert.equal(body.length, 5);
+  assert.deepEqual(body.map(d => d.amount), [1000, 2000, 2000]);
   await MasterWallet.create({ balance: 0 });
   const results = await Promise.all(body.map(d => call(admin, 'PUT', `/deposits/${d._id}/status`, { status: 'approved' })));
-  assert.deepEqual(results.map(r => r.status), [200, 200, 200, 200, 200]);
+  assert.deepEqual(results.map(r => r.status), [200, 200, 200]);
   assert.equal((await fresh(member)).balance, 5000);
   assert.equal(await cash(), 5000);
 });
@@ -165,12 +167,12 @@ test('two simultaneous requests create only one pending request', async () => {
 });
 
 test('a rejected deposit does not use up its month', async () => {
-  const first = (await call(member, 'POST', '/deposits', { amount: 3000, method: 'bKash' })).body;
+  const first = (await call(member, 'POST', '/deposits', { amount: 5000, method: 'bKash' })).body;
   const decide = (d, status) => call(admin, 'PUT', `/deposits/${d._id}/status`, { status });
   await decide(first[0], 'approved');
   await decide(first[1], 'rejected');
   await decide(first[2], 'approved');
-  const next = (await call(member, 'POST', '/deposits', { amount: 2000, method: 'bKash' })).body;
+  const next = (await call(member, 'POST', '/deposits', { amount: 4000, method: 'bKash' })).body;
   assert.equal(next[0].forMonth, first[1].forMonth); // the rejected month is offered again
   assert.ok(next[1].forMonth > first[2].forMonth);
   assert.equal(new Set([first[0], first[2], ...next].map(d => d.forMonth)).size, 4);
@@ -288,15 +290,15 @@ test('two swapped entries can be corrected', async () => {
   assert.deepEqual([(await fresh(other)).balance, await total(other)], [17000, 17000]);
   assert.equal(await cash(), 24000);
   const months = (await Deposit.find({ userId: other._id, status: 'approved' })).map(d => d.forMonth);
-  assert.equal(new Set(months).size, 17);
+  assert.equal(new Set(months).size, 9); // December at 1000, then eight months at 2000
   const log = await Ledger.find({ type: 'deposit_correction' });
   assert.equal(log.length, 2);
   assert.match(log[0].description, /from ৳17000 to ৳7000 by admin: Wrong entry/);
 
-  // The next deposit continues after the 7 months that remain.
+  // The next deposit continues after the 4 months that remain.
   const next = (await addDeposit(member, 1000)).body[0].forMonth;
   const kept = (await Deposit.find({ userId: member._id, status: 'approved' })).map(d => d.forMonth).sort();
-  assert.equal(kept.length, 8);
+  assert.equal(kept.length, 5);
   assert.equal(kept.at(-1), next);
 });
 
@@ -390,6 +392,67 @@ test('a month that has not ended cannot be closed, and a reset does not cause fi
   await joined(member, '2019-06-01');
   await call(admin, 'POST', '/settings/reset-transactions');
   await runDueClosings(null);
+  assert.equal(await Ledger.countDocuments(), 0);
+});
+
+// ---------- 2,000 a month from January 2027 ----------
+
+const { applyDepositPlan } = require('../utils/depositPlan');
+const layout = async (user) => {
+  const months = {};
+  for (const d of await Deposit.find({ userId: user._id, status: { $in: ['approved', 'pending'] } }).sort({ forMonth: 1 })) {
+    months[d.forMonth] = (months[d.forMonth] || 0) + d.amount;
+  }
+  return months;
+};
+const JAN_TO_JUL = Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map(m => [`2027-0${m}`, 2000]));
+
+test('15,000 paid in December covers December and seven months of 2027', async () => {
+  await joined(member, '2026-06-01');
+  await paid(member, '2026-08', '2026-08-05'); // unpaid September to November are not filled
+  await call(admin, 'POST', '/deposits/admin-bypass', { userId: member._id, amount: 15000, date: '2026-12-20' });
+  assert.deepEqual(await layout(member), { '2026-08': 1000, '2026-12': 1000, ...JAN_TO_JUL });
+
+  await joined(other, '2026-06-01');
+  await runDueClosings(null, new Date('2026-12-29')); // switched on in December
+  await runDueClosings(null, new Date('2027-09-02'));
+  assert.deepEqual(await fines(member), ['2027-08']);
+  assert.equal((await fines(other))[0], '2027-01'); // December 2026 is never fined
+  assert.equal((await Ledger.findOne({ type: 'penalty' })).debitAmount, 50);
+});
+
+test('a half-paid month is topped up first, and is late until it is full', async () => {
+  const pay = (amount, date) => call(admin, 'POST', '/deposits/admin-bypass', { userId: member._id, amount, date });
+  await pay(10000, '2026-12-20'); // December, January to April, and half of May
+  assert.equal((await layout(member))['2027-05'], 1000);
+  await pay(3000, '2027-05-05');
+  assert.deepEqual([(await layout(member))['2027-05'], (await layout(member))['2027-06']], [2000, 2000]);
+  await pay(1000, '2027-07-05');
+  await Setting.create({ autoClosingFrom: '2027-01' });
+  await runDueClosings(null, new Date('2027-08-02'));
+  assert.deepEqual(await fines(member), ['2027-07']);
+});
+
+test('deposits already split into 1,000 months are laid out again, once, without changing money', async () => {
+  await joined(member, '2026-06-01');
+  await joined(other, '2026-06-01');
+  // Entered in December by the old version: 15,000 as 1,000 a month, starting at an unpaid October
+  for (const m of ['2026-10', '2026-11', '2026-12']) await paid(member, m, '2026-12-20');
+  for (let m = 1; m <= 12; m++) await paid(member, `2027-${String(m).padStart(2, '0')}`, '2026-12-20');
+  await User.updateOne({ _id: member._id }, { balance: 15000, advanceMonths: 14 });
+  // Older history stays; money paid ahead in November counts for later months. Odd amounts are split.
+  await paid(other, '2026-11', '2026-11-05');
+  await paid(other, '2026-12', '2026-11-05', { amount: 1000 });
+  await paid(other, '2027-01', '2026-11-05', { amount: 1500 });
+  await paid(other, '2027-02', '2026-12-06', { amount: 1500, status: 'pending' });
+  await paid(other, '2027-03', '2026-12-06', { status: 'rejected' });
+
+  await Promise.allSettled([applyDepositPlan(), applyDepositPlan()]);
+  await applyDepositPlan();
+  assert.deepEqual(await layout(member), { '2026-12': 1000, ...JAN_TO_JUL });
+  assert.deepEqual(await layout(other), { '2026-11': 1000, '2026-12': 1000, '2027-01': 2000, '2027-02': 1000 });
+  assert.equal(await Deposit.countDocuments({ userId: other._id, status: 'pending' }), 2);
+  assert.deepEqual([(await fresh(member)).balance, (await fresh(member)).advanceMonths], [15000, 0]);
   assert.equal(await Ledger.countDocuments(), 0);
 });
 

@@ -4,52 +4,12 @@ const Deposit = require('../models/Deposit');
 const User = require('../models/User');
 const Ledger = require('../models/Ledger');
 const MonthlyClosing = require('../models/MonthlyClosing');
-const Setting = require('../models/Setting');
 const Notification = require('../models/Notification');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
 const { sendEmail } = require('../utils/emailHelper');
 const { HttpError, sendError, inTransaction, round2, parseAmount, parseDecision } = require('../utils/db');
 const { lockUser, moveCash } = require('../utils/money');
-
-const getNextMonthStr = (currentStr) => {
-  if (!currentStr) {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  }
-  const [year, month] = currentStr.split('-').map(Number);
-  let nextYear = year;
-  let nextMonth = month + 1;
-  if (nextMonth > 12) {
-    nextMonth = 1;
-    nextYear++;
-  }
-  return `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
-};
-
-// Split an amount into monthly deposits, filling the member's unpaid months in order.
-// A rejected or corrected deposit leaves its month unpaid.
-const splitIntoMonths = async (userId, amount, firstMonth, session) => {
-  const setting = await Setting.findOne().session(session);
-  const monthlyLimit = setting?.monthlyDepositAmount || 1000;
-
-  const previous = await Deposit.find({ userId, forMonth: { $exists: true, $ne: null } }).sort({ forMonth: 1 }).session(session);
-  const taken = new Set(previous.filter(d => ['pending', 'approved'].includes(d.status)).map(d => d.forMonth));
-
-  const parts = [];
-  let month = previous[0]?.forMonth || firstMonth;
-  for (let remaining = amount; remaining > 0; month = getNextMonthStr(month)) {
-    if (taken.has(month)) continue;
-    const part = Math.min(remaining, monthlyLimit);
-    parts.push({ forMonth: month, amount: part });
-    remaining = round2(remaining - part);
-  }
-  return parts;
-};
-
-const toMonthStr = (date) => {
-  const d = new Date(date);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
+const { currentMonthStr, splitIntoMonths } = require('../utils/depositPlan');
 
 const sendInAppNotification = async (io, data) => {
   try {
@@ -89,7 +49,7 @@ router.post('/', verifyToken, async (req, res) => {
         throw new HttpError(400, 'You already have a pending deposit request. Please wait for it to be processed.');
       }
 
-      const parts = await splitIntoMonths(user._id, totalAmount, toMonthStr(user.createdAt || new Date()), session);
+      const parts = await splitIntoMonths(user._id, totalAmount, currentMonthStr(user.createdAt || new Date()), session);
       const savedDeposits = await Deposit.insertMany(
         parts.map(part => ({ ...part, userId: user._id, method, reference, status: 'pending' })),
         { session }
@@ -241,7 +201,7 @@ router.post('/admin-bypass', verifyToken, verifyAdmin, async (req, res) => {
       const user = await User.findById(userId).session(session);
       if (!user) throw new HttpError(404, 'User not found');
 
-      const parts = await splitIntoMonths(user._id, totalAmount, toMonthStr(date), session);
+      const parts = await splitIntoMonths(user._id, totalAmount, currentMonthStr(date), session, date);
       const savedDeposits = await Deposit.insertMany(parts.map(part => ({
         ...part,
         userId: user._id,
@@ -312,7 +272,7 @@ router.post('/correct', verifyToken, verifyAdmin, async (req, res) => {
       let referenceId;
       let advanceNeedsCheck = false;
       if (change > 0) {
-        const parts = await splitIntoMonths(user._id, change, toMonthStr(user.createdAt || new Date()), session);
+        const parts = await splitIntoMonths(user._id, change, currentMonthStr(user.createdAt || new Date()), session);
         const added = await Deposit.insertMany(parts.map(part => ({
           ...part,
           userId: user._id,

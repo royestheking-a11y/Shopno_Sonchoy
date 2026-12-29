@@ -5,6 +5,7 @@ import { cn } from '../Layout';
 import { useTranslation } from 'react-i18next';
 import { Skeleton } from '../ui/skeleton';
 import { useSocket } from '../../../context/SocketContext';
+import { monthlyAmount, PLAN_START } from '../../../utils/depositPlan';
 import { format, parseISO, addMonths, startOfMonth, isBefore, isSameMonth } from 'date-fns';
 
 export function DepositHistory({ user }: { user: any }) {
@@ -57,6 +58,9 @@ export function DepositHistory({ user }: { user: any }) {
     const validTxns = txns.filter(t => t.forMonth);
     const isLive = (t: any) => t.status === 'approved' || t.status === 'pending';
     const liveMonths = new Set(validTxns.filter(isLive).map(t => t.forMonth));
+    const sumFor = (month: string, match: (t: any) => boolean) =>
+      validTxns.filter(t => t.forMonth === month && match(t)).reduce((sum, t) => sum + t.amount, 0);
+    const isApproved = (t: any) => t.status === 'approved';
 
     if (validTxns.length > 0) {
       const firstTxn = validTxns[0];
@@ -64,11 +68,12 @@ export function DepositHistory({ user }: { user: any }) {
       const firstTxnDate = new Date(firstY, firstM - 1, 1);
       if (isBefore(firstTxnDate, startD)) startD = firstTxnDate;
       
-      // The next deposit goes to the first month that is not paid or pending
-      nextDepositMonthStr = firstTxn.forMonth;
-      while (liveMonths.has(nextDepositMonthStr)) nextDepositMonthStr = getNextMonthStr(nextDepositMonthStr);
+      // The next deposit goes to the first month, from December 2026 on, that is not fully paid or pending
+      nextDepositMonthStr = firstTxn.forMonth < PLAN_START ? PLAN_START : firstTxn.forMonth;
+      while (sumFor(nextDepositMonthStr, isLive) >= monthlyAmount(nextDepositMonthStr)) nextDepositMonthStr = getNextMonthStr(nextDepositMonthStr);
     } else {
       nextDepositMonthStr = `${startD.getFullYear()}-${String(startD.getMonth() + 1).padStart(2, '0')}`;
+      if (nextDepositMonthStr < PLAN_START) nextDepositMonthStr = PLAN_START;
     }
 
     // Determine the end date (Next deposit + 3 months)
@@ -100,16 +105,19 @@ export function DepositHistory({ user }: { user: any }) {
       const existingTxn = monthTxns.find(isLive) || monthTxns.find(t => t.status === 'rejected');
       
       let status = 'Upcoming';
-      let amount = 1000; // default assumption, will take from existing if available
+      const required = monthlyAmount(monthStr);
+      let amount = required;
       let dateToDisplay = curr;
 
       if (existingTxn) {
-        amount = existingTxn.amount;
+        amount = sumFor(monthStr, isLive) || existingTxn.amount;
         const txnDate = new Date(existingTxn.date || Date.now());
         dateToDisplay = new Date(curr.getFullYear(), curr.getMonth(), txnDate.getDate());
-        if (existingTxn.status === 'approved') {
+        // Months before the plan started count as paid with any amount, as they always did
+        const approvedSum = sumFor(monthStr, isApproved);
+        if (approvedSum >= required || (monthStr < PLAN_START && approvedSum > 0)) {
           status = 'Deposit Completed';
-        } else if (existingTxn.status === 'pending') {
+        } else if (isLive(existingTxn)) {
           status = 'Next Deposit';
         } else {
           status = 'Rejected';
@@ -120,10 +128,17 @@ export function DepositHistory({ user }: { user: any }) {
         }
       }
 
+      // Unpaid months from before the plan started are no longer asked for
+      if (!existingTxn && monthStr < PLAN_START) {
+        curr = addMonths(curr, 1);
+        continue;
+      }
+
       timeline.push({
         id: existingTxn ? existingTxn._id : monthStr,
         date: dateToDisplay,
         amount,
+        required,
         status,
         monthStr
       });
@@ -168,7 +183,7 @@ export function DepositHistory({ user }: { user: any }) {
             </div>
             <div className="flex-1 md:flex-none bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-3 text-center min-w-[110px] shadow-sm">
               <p className="text-white/70 text-[10px] uppercase tracking-wider font-bold mb-1">Monthly Plan</p>
-              <p className="text-white font-bold text-sm">৳ 1,000</p>
+              <p className="text-white font-bold text-sm">৳ {monthlyAmount(format(new Date(), 'yyyy-MM')).toLocaleString('en-US')}</p>
             </div>
           </div>
         </div>
@@ -234,6 +249,9 @@ export function DepositHistory({ user }: { user: any }) {
                     <div className="flex-1 pb-8 pt-0.5">
                       <p className="text-base font-semibold text-slate-900 dark:text-white leading-none">
                         ৳{item.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        {isNext && item.amount < item.required && (
+                          <span className="text-sm font-medium text-slate-500"> / ৳{item.required.toLocaleString('en-US')}</span>
+                        )}
                       </p>
                       <p className={cn(
                         "text-xs mt-1 font-medium",

@@ -9,16 +9,16 @@ const rulesData = [
       title: "1. Monthly Savings",
       points: [
         "Each member must submit their monthly savings amount by the 10th of every month.",
-        "A 5% penalty will apply if the amount is submitted after the 10th.",
-        "Example: For an amount of 1,000 BDT, the penalty is 50 BDT."
+        "The monthly savings amount is 2,000 BDT from January 2027 (1,000 BDT until December 2026).",
+        "A fine of 50 BDT applies if the amount is submitted after the 10th. Months paid in advance are not fined."
       ]
     },
     bn: {
       title: "১. মাসিক সঞ্চয়",
       points: [
         "প্রত্যেক সদস্যকে প্রতি মাসের সঞ্চয়ের টাকা ১০ তারিখের মধ্যে জমা দিতে হবে।",
-        "১০ তারিখের পরে টাকা জমা দিলে ৫% জরিমানা প্রযোজ্য হবে।",
-        "উদাহরণ: ১,০০০ টাকার ক্ষেত্রে জরিমানা ৫০ টাকা।"
+        "জানুয়ারি ২০২৭ থেকে মাসিক সঞ্চয় ২,০০০ টাকা (ডিসেম্বর ২০২৬ পর্যন্ত ১,০০০ টাকা)।",
+        "১০ তারিখের পরে টাকা জমা দিলে ৫০ টাকা জরিমানা প্রযোজ্য হবে। অগ্রিম দেওয়া মাসে জরিমানা নেই।"
       ]
     }
   },

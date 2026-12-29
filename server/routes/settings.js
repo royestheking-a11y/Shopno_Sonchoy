@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Setting = require('../models/Setting');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
-const { currentMonthStr } = require('../utils/monthlyClosing');
+const { firstClosingMonth } = require('../utils/monthlyClosing');
 
 // Get settings
 router.get('/', verifyToken, verifyAdmin, async (req, res) => {
@@ -80,7 +80,7 @@ router.post('/reset-transactions', verifyToken, verifyAdmin, async (req, res) =>
     );
 
     // Months before the reset have no deposits now, so they must not be closed and fined.
-    await Setting.updateMany({}, { $set: { autoClosingFrom: currentMonthStr() } });
+    await Setting.updateMany({}, { $set: { autoClosingFrom: firstClosingMonth() } });
 
     const io = req.app.get('io');
     if (io) io.emit('ticker_update', { type: 'reset_transactions', timestamp: Date.now() });

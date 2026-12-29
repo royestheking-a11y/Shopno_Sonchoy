@@ -7,14 +7,17 @@ const Loan = require('../models/Loan');
 const Notification = require('../models/Notification');
 const { HttpError, inTransaction, round2 } = require('./db');
 const { loanStatuses, syncUserLoanBalance } = require('./money');
+const { bdTime, currentMonthStr, monthlyAmount, applyDepositPlan } = require('./depositPlan');
 
-const PENALTY_RATE = 0.05;
+const LATE_FINE = 50;
 const LAST_DAY_TO_PAY = 10;
 
-// Months and deadlines follow Bangladesh time (UTC+6, no daylight saving), wherever the server runs.
-const BD_OFFSET = 6 * 60 * 60 * 1000;
-const bdTime = (year, month, day) => new Date(Date.UTC(year, month - 1, day) - BD_OFFSET);
-const currentMonthStr = (now = new Date()) => new Date(now.getTime() + BD_OFFSET).toISOString().slice(0, 7);
+// The first month closed automatically: the month it is switched on, but never December 2026,
+// when members were still paying under the old plan.
+const firstClosingMonth = (now) => {
+  const current = currentMonthStr(now);
+  return current === '2026-12' ? '2027-01' : current;
+};
 const toMonthStr = (year, month) => `${year}-${String(month).padStart(2, '0')}`;
 
 /**
@@ -36,8 +39,7 @@ async function closeMonth(year, month, adminId = null, now = new Date()) {
       throw new HttpError(400, 'Month already closed');
     }
 
-    const settings = await Setting.findOne().session(session);
-    const expectedDeposit = settings?.monthlyDepositAmount || 1000;
+    const expectedDeposit = monthlyAmount(monthStr);
     const notices = [];
 
     // Older deposits may not say which month they are for: use the month they were made in.
@@ -54,7 +56,7 @@ async function closeMonth(year, month, adminId = null, now = new Date()) {
 
     let penaltyTotal = 0;
     let penaltiesApplied = 0;
-    const penalty = round2(expectedDeposit * PENALTY_RATE);
+    const penalty = LATE_FINE;
     // Members who joined after the deadline could not have paid in time.
     const members = await User.find({ role: 'member', createdAt: { $lt: deadline } }).session(session);
     for (const user of members) {
@@ -147,7 +149,7 @@ async function runDueClosings(io, now = new Date()) {
   let setting = await Setting.findOne();
   if (!setting?.autoClosingFrom) {
     setting = setting || new Setting();
-    setting.autoClosingFrom = current;
+    setting.autoClosingFrom = firstClosingMonth(now);
     await setting.save();
   }
 
@@ -164,9 +166,9 @@ async function runDueClosings(io, now = new Date()) {
 }
 
 function scheduleClosings(io) {
-  const run = () => runDueClosings(io).catch(err => console.error('Automatic monthly closing failed, will retry in an hour:', err));
+  const run = () => applyDepositPlan().then(() => runDueClosings(io)).catch(err => console.error('Automatic monthly closing failed, will retry in an hour:', err));
   run();
   setInterval(run, 60 * 60 * 1000);
 }
 
-module.exports = { closeMonth, announce, runDueClosings, scheduleClosings, currentMonthStr };
+module.exports = { closeMonth, announce, runDueClosings, scheduleClosings, firstClosingMonth };

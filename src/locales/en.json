@@ -257,7 +257,7 @@
     "title": "Monthly Closing",
     "subtitle": "Late fines and loan interest are added automatically when a month ends.",
     "auto_on": "Automatic closing is on",
-    "penalty_info": "Members who have not paid a month's deposit by the 10th are fined 5%. Months paid in advance are never fined.",
+    "penalty_info": "Members who have not paid a month's deposit by the 10th are fined ৳50. Months paid in advance are never fined.",
     "history": "Closed months",
     "see_ledger": "See who was fined in the ledger",
     "col_month": "Month",
