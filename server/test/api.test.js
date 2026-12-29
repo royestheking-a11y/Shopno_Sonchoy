@@ -181,9 +181,9 @@ test('admin direct deposit updates balance, cash and ledger', async () => {
   assert.equal(await cash(), 2500);
 });
 
-test('loan and bKash repayment: interest first, reference kept, loan closed', async () => {
+test('loan and bKash repayment: no charge at the start, reference kept, loan closed', async () => {
   const loan = await newLoan(1000, 5);
-  assert.equal((await fresh(member)).loanBalance, 1050);
+  assert.equal((await fresh(member)).loanBalance, 1000);
   assert.equal(await cash(), -1000);
 
   const pay = async (amount) => {
@@ -191,7 +191,8 @@ test('loan and bKash repayment: interest first, reference kept, loan closed', as
     assert.equal(res.body.reference, 'T9');
     return call(admin, 'PUT', `/loans/repayments/${res.body._id}/status`, { status: 'approved' });
   };
-  assert.equal((await pay(300)).body.profitPaid, 50);
+  await call(admin, 'POST', '/monthlyclosings', { month: 1, year: 2020 }); // adds 50
+  assert.equal((await pay(300)).body.profitPaid, 50); // interest first
   assert.equal((await fresh(member)).loanBalance, 750);
   assert.equal((await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 751, method: 'bKash' })).status, 400);
   assert.equal((await pay(750)).body.profitPaid, 0);
@@ -213,35 +214,41 @@ test('repaying from the wallet does not add cash to the master wallet', async ()
   const res = await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 600, method: 'Wallet Balance' });
   assert.equal(res.body.status, 'approved');
   const user = await fresh(member);
-  assert.deepEqual([user.balance, user.loanBalance, await cash()], [400, 450, 0]);
+  assert.deepEqual([user.balance, user.loanBalance, await cash()], [400, 400, 0]);
 });
 
-test('monthly interest stays on the loan, and penalties do not add cash', async () => {
-  const loan = await newLoan(12000, 5); // owes 12,600; 5% a month = 630
+test('5% is added every month to what is owed, and penalties do not add cash', async () => {
+  const loan = await newLoan(10000, 5);
   const before = await cash();
-  const close = () => call(admin, 'POST', '/monthlyclosings', { month: 1, year: 2020 });
-  const results = await Promise.all([close(), close()]);
+  const close = (month) => call(admin, 'POST', '/monthlyclosings', { month, year: 2020 });
+  const results = await Promise.all([close(1), close(1)]);
   assert.deepEqual(results.map(r => r.status).sort(), [200, 400]);
-  assert.equal(results.find(r => r.status === 200).body.profit, 730); // 630 + two 50 penalties
+  assert.equal(results.find(r => r.status === 200).body.profit, 600); // 500 + two 50 penalties
 
   // Opening the profile used to wipe the interest.
-  assert.equal((await call(member, 'GET', `/users/${member._id}`)).body.loanBalance, 13230);
+  assert.equal((await call(member, 'GET', `/users/${member._id}`)).body.loanBalance, 10500);
   assert.equal((await fresh(member)).balance, -50);
   assert.equal(await cash(), before);
 
+  await close(2);
   const [shown] = (await call(member, 'GET', '/loans')).body;
-  assert.deepEqual([shown.interestDue, shown.principalDue], [1230, 12000]);
-  const { body } = await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 13230, method: 'bKash' });
-  assert.equal((await call(admin, 'PUT', `/loans/repayments/${body._id}/status`, { status: 'approved' })).body.profitPaid, 1230);
+  assert.deepEqual([shown.outstanding, shown.interestDue, shown.principalDue], [11025, 1025, 10000]);
+  const { body } = await call(member, 'POST', `/loans/${loan._id}/repay`, { amount: 11025, method: 'bKash' });
+  assert.equal((await call(admin, 'PUT', `/loans/repayments/${body._id}/status`, { status: 'approved' })).body.profitPaid, 1025);
   assert.equal((await Loan.findById(loan._id)).status, 'repaid');
 });
 
-test('interest added after older repayments is still collected as interest', async () => {
-  const loan = await newLoan(1000, 5);
-  await LoanRepayment.create({ loanId: loan._id, userId: member._id, amount: 500, method: 'old', status: 'approved' });
-  await Loan.updateOne({ _id: loan._id }, { accruedInterest: 10 });
+test('loans approved under the older rule keep their single charge', async () => {
+  const loan = await Loan.create({ userId: member._id, amount: 1000, interestRate: 5, status: 'approved' });
+  await LoanRepayment.create({ loanId: loan._id, userId: member._id, amount: 300, method: 'old', status: 'approved' });
+  await call(admin, 'POST', '/monthlyclosings', { month: 1, year: 2020 });
   const [shown] = (await call(member, 'GET', '/loans')).body;
-  assert.deepEqual([shown.interestPaid, shown.interestDue, shown.principalDue], [50, 10, 550]);
+  assert.deepEqual([shown.interestPaid, shown.interestDue, shown.outstanding], [50, 0, 750]);
+});
+
+test('new loans use the rate from settings', async () => {
+  await call(admin, 'PUT', '/settings', { globalInterestRate: 3 });
+  assert.equal((await call(member, 'POST', '/loans', { amount: 1000 })).body.interestRate, 3);
 });
 
 test('a withdrawal cannot take more than the member has', async () => {

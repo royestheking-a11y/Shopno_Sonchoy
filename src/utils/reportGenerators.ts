@@ -123,7 +123,7 @@ export const generateLoanReportPDF = (loans: any[]) => {
     formatCurrency(l.amount),
     `${l.interestRate}%`,
     l.durationMonths,
-    formatCurrency(l.amount * (1 + l.interestRate / 100)),
+    formatCurrency(l.amount + (l.totalInterest ?? 0)),
     l.status.toUpperCase()
   ]);
 

@@ -312,7 +312,7 @@ export function LoanApprovals() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-white dark:bg-slate-800 rounded-2xl p-6 w-full max-w-sm shadow-xl border border-slate-200 dark:border-slate-700">
             <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Approve Loan</h3>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Custom Interest Rate (%)</label>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Monthly Interest Rate (%)</label>
             <input 
               type="number"
               step="0.1"

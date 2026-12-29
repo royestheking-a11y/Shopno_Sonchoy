@@ -258,7 +258,7 @@
     "subtitle": "Automate end-of-month penalties and interest accruals.",
     "execute_closing": "Execute Closing",
     "penalty_warning": "This action will check if members have deposited by the 10th. A 5% penalty will be deducted from members who missed it.",
-    "interest_warning": "Monthly interest (5% unless changed in Settings) will be added to the balance still owed on every outstanding loan.",
+    "interest_warning": "Monthly interest (at each loan's own rate) will be added to the balance still owed on every outstanding loan.",
     "processing": "Processing...",
     "run_processing": "Run Monthly Processing",
     "system_log": "System Log",
@@ -432,6 +432,7 @@
     "save_changes": "Save Changes"
   },
   "member_loan_history": {
+    "per_month": "per month",
     "title": "Loan History",
     "subtitle": "View your previous and active loan requests.",
     "no_history": "You have no loan history.",

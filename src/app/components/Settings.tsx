@@ -268,7 +268,7 @@ export function Settings({ user }: { user: any }) {
               <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Platform Settings</h3>
               <div className="space-y-6">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Monthly Loan Interest Rate (%)</label>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Monthly Interest Rate for New Loans (%)</label>
                   <input 
                     type="number" 
                     value={interestRate} 

@@ -4,10 +4,11 @@ const Loan = require('../models/Loan');
 const LoanRepayment = require('../models/LoanRepayment');
 const User = require('../models/User');
 const Ledger = require('../models/Ledger');
+const Setting = require('../models/Setting');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
 const { sendEmail } = require('../utils/emailHelper');
 const { HttpError, sendError, inTransaction, round2, parseAmount, parseDecision } = require('../utils/db');
-const { loanStatus, loanStatuses, syncUserLoanBalance, lockUser, moveCash } = require('../utils/money');
+const { DEFAULT_INTEREST_RATE, loanStatus, loanStatuses, syncUserLoanBalance, lockUser, moveCash } = require('../utils/money');
 
 /**
  * Apply a repayment to a loan (inside a transaction): interest is cleared first, then principal.
@@ -96,7 +97,9 @@ router.post('/', verifyToken, async (req, res) => {
       if (await Loan.exists({ userId: user._id, status: 'pending' }).session(session)) {
         throw new HttpError(400, 'You already have a pending loan request. Please wait for it to be processed.');
       }
-      return new Loan({ userId: user._id, amount, purpose, method }).save({ session });
+      const setting = await Setting.findOne().session(session);
+      const interestRate = setting?.globalInterestRate ?? DEFAULT_INTEREST_RATE;
+      return new Loan({ userId: user._id, amount, purpose, method, interestRate }).save({ session });
     });
 
     const io = req.app.get('io');
@@ -123,7 +126,10 @@ router.put('/:id/status', verifyToken, verifyAdmin, async (req, res) => {
 
       loan.status = status;
       if (interestRate != null) loan.interestRate = interestRate;
-      if (status === 'approved') loan.approvalDate = new Date();
+      if (status === 'approved') {
+        loan.approvalDate = new Date();
+        loan.monthlyInterest = true;
+      }
       await loan.save({ session });
       if (status === 'rejected') return { loan };
 

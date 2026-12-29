@@ -8,10 +8,10 @@ const DEFAULT_INTEREST_RATE = 5;
 
 /**
  * Where a loan stands, given its approved repayments. Interest is paid first.
- * Interest = the one-off charge on the loan + interest added by monthly closings.
+ * Interest is added by monthly closings. Loans from the older rule have a one-off charge instead.
  */
 function loanStatus(loan, repayments) {
-  const baseInterest = loan.amount * ((loan.interestRate ?? DEFAULT_INTEREST_RATE) / 100);
+  const baseInterest = loan.monthlyInterest ? 0 : loan.amount * ((loan.interestRate ?? DEFAULT_INTEREST_RATE) / 100);
   const totalInterest = round2(baseInterest + (loan.accruedInterest || 0));
   const totalRepaid = repayments.reduce((sum, r) => sum + r.amount, 0);
 
@@ -22,7 +22,7 @@ function loanStatus(loan, repayments) {
 
   const outstanding = round2(Math.max(0, loan.amount + totalInterest - totalRepaid));
   const interestDue = Math.min(outstanding, round2(totalInterest - interestPaid));
-  return { interestPaid, outstanding, interestDue, principalDue: round2(outstanding - interestDue) };
+  return { totalInterest, interestPaid, outstanding, interestDue, principalDue: round2(outstanding - interestDue) };
 }
 
 // Status of each given loan, keyed by loan id, using one query for all repayments.
@@ -76,4 +76,4 @@ const moveCash = (amount, adminId, session) => MasterWallet.findOneAndUpdate(
   { upsert: true, returnDocument: 'after', session }
 );
 
-module.exports = { loanStatus, loanStatuses, syncUserLoanBalance, lockUser, moveCash };
+module.exports = { DEFAULT_INTEREST_RATE, loanStatus, loanStatuses, syncUserLoanBalance, lockUser, moveCash };

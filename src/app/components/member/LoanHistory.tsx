@@ -95,7 +95,7 @@ export function LoanHistory({ user }: { user: any }) {
                   )}>
                     {getStatusBadge(loan.status)}
                   </span>
-                  <p className="text-xs text-slate-500 mt-2">{t('member_loan_history.interest')}: {loan.interestRate}%</p>
+                  <p className="text-xs text-slate-500 mt-2">{t('member_loan_history.interest')}: {loan.interestRate}%{loan.monthlyInterest && ` ${t('member_loan_history.per_month')}`}</p>
                 </div>
               </div>
             ))

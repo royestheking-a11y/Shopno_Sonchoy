@@ -33,7 +33,6 @@ router.post('/', verifyToken, verifyAdmin, async (req, res) => {
       if (existing) throw new HttpError(400, 'Month already closed');
 
       const settings = await Setting.findOne().session(session);
-      const monthlyInterestRate = (settings?.globalInterestRate ?? 5) / 100; // the rate is per month
       const expectedDeposit = settings?.monthlyDepositAmount || 1000;
 
       const startDate = new Date(year, month - 1, 1);
@@ -87,8 +86,8 @@ router.post('/', verifyToken, verifyAdmin, async (req, res) => {
 
       // 2. Monthly interest, stored on each loan so that it stays part of what is owed
       const statuses = await loanStatuses(loans, session);
-      for (const loan of loans) {
-        const interest = round2(statuses.get(loan._id.toString()).outstanding * monthlyInterestRate);
+      for (const loan of loans.filter(l => l.monthlyInterest)) {
+        const interest = round2(statuses.get(loan._id.toString()).outstanding * (loan.interestRate / 100));
         if (interest <= 0) continue;
         loan.accruedInterest = round2((loan.accruedInterest || 0) + interest);
         interestProfit += interest;
